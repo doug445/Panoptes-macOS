@@ -47,7 +47,8 @@ probesource suggestions were deliberately not taken up in this release).
   passes on an M1 Pro, macOS 27.2.1 — the strict rows (10–14) on the release build, the rest
   on an earlier 4.3 build (see `docs/TESTING.md` for which is which). A real captive portal
   and a real reboot (`--reboot-prep` / `--reboot-verify`) were still to be run at release.
-  The real reboot passed on the release build later the same day; see `docs/TESTING.md`.
+  The real reboot passed on the release build later the same day, and every other row was
+  re-run on the release build the next day; see `docs/TESTING.md`.
   CI lints `tests/` like everything else.
 
 ### Fixed during the release runs

@@ -14,21 +14,21 @@ was judged (see "Verify the fault first" below).
 
 | # | Test | T2 Intel (MacBookPro16,1) | M1 (Pro) | M2 |
 |---|---|---|---|---|
-| 1 | WARP disconnect / reconnect (`down` → `up`) | PASS 2026‑09‑10, 26.7 | PASS 2026‑11‑29, 27.2.1 (down 2 s, up 5 s) | — |
-| 2 | WARP daemon crash (`kill -9`) | PASS 2026‑09‑10, 26.7 | PASS 2026‑11‑29, 27.2.1 | — |
-| 3 | Frozen daemon + leftover routes (`kill -STOP`) | PASS 2026‑09‑10, 26.7 (137 s) | PASS 2026‑11‑29, 27.2.1 (heal 44 s) | — |
-| 4 | Persistent stuck *Connecting* | — (could not be induced) | PASS 2026‑11‑29, 27.2.1 — edge blocked, Connecting ×12 over 60 s | — |
-| 5 | Captive-portal recovery (heal leaves WARP off) | — | PASS 2026‑11‑29, 27.2.1 — *simulated* portal (`/etc/hosts` + local 302) | — |
-| 6 | Reconnect-retry branch (plain internet up, connect fails) | — | PASS 2026‑11‑29, 27.2.1 | — |
-| 7 | **Actual** close-lid / open-lid sleep-wake | — (only a simulated wall-clock gap) | PASS 2026‑11‑29, 27.2.1 — real system sleep, put to sleep by hand (earlier 4.3 build) | — |
-| 8 | IPv4 and IPv6 leak checks, tunnel up | — | PASS 2026‑11‑29, 27.2.1 (packet capture on en0) | — |
-| 9 | DNS restoration after forced teardown | PASS 2026‑09‑10, 26.7 (byte-identical) | PASS 2026‑11‑29, 27.2.1 (byte-identical) | — |
+| 1 | WARP disconnect / reconnect (`down` → `up`) | PASS 2026‑09‑10, 26.7 | PASS 2026‑11‑30, 27.2.1, release build (down 2 s, up 6 s) | — |
+| 2 | WARP daemon crash (`kill -9`) | PASS 2026‑09‑10, 26.7 | PASS 2026‑11‑30, 27.2.1, release build | — |
+| 3 | Frozen daemon + leftover routes (`kill -STOP`) | PASS 2026‑09‑10, 26.7 (137 s) | PASS 2026‑11‑30, 27.2.1, release build (heal 43 s) | — |
+| 4 | Persistent stuck *Connecting* | — (could not be induced) | PASS 2026‑11‑30, 27.2.1, release build — edge blocked, Connecting ×12 over 60 s | — |
+| 5 | Captive-portal recovery (heal leaves WARP off) | — | PASS 2026‑11‑30, 27.2.1, release build — *simulated* portal (`/etc/hosts` + local 302) | — |
+| 6 | Reconnect-retry branch (plain internet up, connect fails) | — | PASS 2026‑11‑30, 27.2.1, release build | — |
+| 7 | **Actual** close-lid / open-lid sleep-wake | — (only a simulated wall-clock gap) | PASS 2026‑11‑30, 27.2.1, release build — real system sleep (241 s), put to sleep by hand | — |
+| 8 | IPv4 and IPv6 leak checks, tunnel up | — | PASS 2026‑11‑30, 27.2.1, release build (packet capture on en0) | — |
+| 9 | DNS restoration after forced teardown | PASS 2026‑09‑10, 26.7 (byte-identical) | PASS 2026‑11‑30, 27.2.1, release build (byte-identical) | — |
 | 10 | Strict policy: block holds with WARP **down** | — | PASS 2026‑11‑29, 27.2.1, release build (packet capture: nothing left en0; 10b: malformed allow-list) | — |
 | 11 | Strict policy: block holds with WARP daemon **dead** and watchdog **stopped** | — | PASS 2026‑11‑29, 27.2.1, release build | — |
 | 12 | Strict policy: block re-applied after **reboot** | — | PASS 2026‑11‑29, 27.2.1, release build — *simulated* reboot (anchor + pf reference dropped, boot job kickstarted) and watchdog re-assert; **real reboot (12r) PASS 2026‑11‑29, release build** | — |
 | 13 | Strict policy: tunnel comes back *through* the block | — | PASS 2026‑11‑29, 27.2.1, release build (incl. strict heal never failing open, and the gateway ARP entry deleted) | — |
 | 14 | Strict → open releases the block (and `uninstall`) | — | PASS 2026‑11‑29, 27.2.1, release build (incl. uninstall from strict, and no watchdog re-apply) | — |
-| 15 | Root-execution trust: tampered `warp-cli` / user-writable sleepwatcher refused | — | PASS 2026‑11‑29, 27.2.1 | — |
+| 15 | Root-execution trust: tampered `warp-cli` / user-writable sleepwatcher refused | — | PASS 2026‑11‑30, 27.2.1, release build | — |
 
 The first run's details (and the traps that made test 4 impossible to induce with a naive
 `pf` rule) are in [components/warp-killswitch/README.md](../components/warp-killswitch/README.md#testing--results-of-the-first-macos-run-20260910).
@@ -36,12 +36,11 @@ Rows 10–15 cover code added in 4.3. The M1 column is
 [`tests/killswitch-regression.sh`](../tests/killswitch-regression.sh) on a MacBookPro18,1
 (M1 Pro), macOS 27.2.1 (26B131). The T2 Intel and M2 columns still need the same script.
 
-**Which build each M1 result is from.** Rows 10–14 (with 10b) passed on the **4.3.0
-release build** of the helper. Rows 1–9 and 15, and row 7's real system sleep,
-passed on an **earlier 4.3 build**: the same decision logic, before the third review replaced
-the helper's lock with a kernel lock (`lockf`) and made `warp-cli` run as a verified
-root-only copy. Those two changes touch every `down`/`up`/`heal`, so a full re-run on the
-release build is the first thing to do on the next machine; rows 10–14 exercise both.
+**Which build each M1 result is from.** Every row has passed on the **4.3.0 release
+build** of the helper. Rows 10–14 (with 10b) and the real reboot (12r) passed on release day.
+Rows 1–9 and 15 had first passed on an earlier 4.3 build, from before the third review
+replaced the helper's lock with a kernel lock (`lockf`) and made `warp-cli` run as a
+verified root-only copy; they were all re-run on the release build afterwards (2026‑11‑30).
 
 **Not covered by a PASS above:** a real captive portal (row 5 used a local stand-in).
 
