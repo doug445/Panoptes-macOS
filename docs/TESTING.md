@@ -25,7 +25,7 @@ was judged (see "Verify the fault first" below).
 | 9 | DNS restoration after forced teardown | PASS 2026‑09‑10, 26.7 (byte-identical) | PASS 2026‑11‑29, 27.2.1 (byte-identical) | — |
 | 10 | Strict policy: block holds with WARP **down** | — | PASS 2026‑11‑29, 27.2.1, release build (packet capture: nothing left en0; 10b: malformed allow-list) | — |
 | 11 | Strict policy: block holds with WARP daemon **dead** and watchdog **stopped** | — | PASS 2026‑11‑29, 27.2.1, release build | — |
-| 12 | Strict policy: block re-applied after **reboot** | — | PASS 2026‑11‑29, 27.2.1, release build — *simulated* reboot (anchor + pf reference dropped, boot job kickstarted) and watchdog re-assert; real reboot (12r) not yet run | — |
+| 12 | Strict policy: block re-applied after **reboot** | — | PASS 2026‑11‑29, 27.2.1, release build — *simulated* reboot (anchor + pf reference dropped, boot job kickstarted) and watchdog re-assert; **real reboot (12r) PASS 2026‑11‑29, release build** | — |
 | 13 | Strict policy: tunnel comes back *through* the block | — | PASS 2026‑11‑29, 27.2.1, release build (incl. strict heal never failing open, and the gateway ARP entry deleted) | — |
 | 14 | Strict → open releases the block (and `uninstall`) | — | PASS 2026‑11‑29, 27.2.1, release build (incl. uninstall from strict, and no watchdog re-apply) | — |
 | 15 | Root-execution trust: tampered `warp-cli` / user-writable sleepwatcher refused | — | PASS 2026‑11‑29, 27.2.1 | — |
@@ -43,10 +43,16 @@ the helper's lock with a kernel lock (`lockf`) and made `warp-cli` run as a veri
 root-only copy. Those two changes touch every `down`/`up`/`heal`, so a full re-run on the
 release build is the first thing to do on the next machine; rows 10–14 exercise both.
 
-**Not covered by a PASS above:** a real captive portal (row 5 used a local stand-in), and a
-real reboot — row 12 dropped the block and its pf reference and ran the boot job by hand; the
-script's `--reboot-prep` / `--reboot-verify` pair (row 12r) does the real thing and has not
-been run yet.
+**Not covered by a PASS above:** a real captive portal (row 5 used a local stand-in).
+
+**Row 12r, the real reboot** (`--reboot-prep`, restart, `--reboot-verify`), passed on the
+release build after 4.3.0 was published. With the strict policy set and WARP torn down
+before the restart, so that only the boot job could restore the block:
+- the block and `pf` were back after the restart, and the helper's `pf` reference was from
+  the new boot;
+- `status` reported enforced;
+- raw-IP traffic was blocked;
+- a packet capture on en0 showed nothing leaving except the allowed probe to the WARP edge.
 
 ### What the release runs found (2026‑11‑29)
 

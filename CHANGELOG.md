@@ -46,8 +46,9 @@ probesource suggestions were deliberately not taken up in this release).
   checks the fault happened, then checks the response; restores the Mac on exit. Every row
   passes on an M1 Pro, macOS 27.2.1 — the strict rows (10–14) on the release build, the rest
   on an earlier 4.3 build (see `docs/TESTING.md` for which is which). A real captive portal
-  and a real reboot (`--reboot-prep` / `--reboot-verify`) are still to be run. CI lints
-  `tests/` like everything else.
+  and a real reboot (`--reboot-prep` / `--reboot-verify`) were still to be run at release.
+  The real reboot passed on the release build later the same day; see `docs/TESTING.md`.
+  CI lints `tests/` like everything else.
 
 ### Fixed during the release runs
 - Strict mode's pass rules were stateless and pre-empted WARP's stateful rules, so WARP's
