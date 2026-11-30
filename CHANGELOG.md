@@ -78,7 +78,8 @@ probesource suggestions were deliberately not taken up in this release).
   on an earlier 4.3 build (see `docs/TESTING.md` for which is which). A real captive portal
   and a real reboot (`--reboot-prep` / `--reboot-verify`) were still to be run at release.
   The real reboot passed on the release build later the same day, and every other row was
-  re-run on the release build the next day; see `docs/TESTING.md`.
+  re-run on the release build the next day; see `docs/TESTING.md`. The M2 (Air) column
+  passed on the release build on 2026-11-30, including the real reboot (12r).
   CI lints `tests/` like everything else.
 
 ### Fixed during the release runs
