@@ -20,10 +20,12 @@ if you want it.
 
 | Component | Runs as root how | Passwordless from your login? |
 |---|---|---|
-| `warp-killswitch` helper, `/Library/PrivilegedHelperTools/warp-killswitch` | LaunchDaemons (watchdog, three on-demand re-dispatch jobs); `sudo` from the menu | Only `down`, `down --keep-dns`, `up`, `heal manual`, `status`, `state`, `verify` — exact argument lists, nothing else |
+| `warp-killswitch` helper, `/Library/PrivilegedHelperTools/warp-killswitch` | LaunchDaemons (watchdog, boot-time `enforce`, three on-demand re-dispatch jobs); `sudo` from the menu | Only `down`, `down --keep-dns`, `up`, `heal manual`, `status`, `state`, `verify` — exact argument lists, nothing else. `policy` (fail-open ↔ fail-closed) always needs your password |
+| `warp-cli`, run by the helper | As a child of the helper | Only a root-only copy of the in-bundle binary, made after the bundle's directory chain passes the root-only test (`/Applications`' stock `root:admin 0775` the single exception) and verified by `codesign` as Cloudflare's Developer ID (`68WVV388M8`) — the copy is what runs, so the bundle cannot be swapped between check and use; never via `/usr/local/bin` |
+| `sleepwatcher` (optional legacy hook) | LaunchDaemon → helper → `exec` | Only if the binary and its whole directory chain are root-only, re-checked at every start; a Homebrew one is always refused |
 | `networksetup -setdnsservers` | `sudo` from the menu's AdGuard toggle | Only the two server lists the menu sets (AdGuard on / fallback off), on `Wi-Fi` and `iPhone USB`, rendered from `dns.conf` at install time |
 | `killall -HUP mDNSResponder` | `sudo` from the menu | Yes (flushes the DNS cache; nothing else) |
-| `profiles show -type configuration` | `sudo` from `netcheck` | Yes (read-only) |
+| `profiles show -type configuration -output stdout-xml`, `bputil -d -v <boot volume group UUID>` (Apple silicon; the UUID is rendered at install time, never a wildcard), `fdesetup haspersonalrecoverykey`, `fdesetup hasinstitutionalrecoverykey` | `sudo` from `netcheck` | Yes — those exact argument lists, each read-only (`-output` is pinned to stdout: a file path would be a root write) |
 | `arp-scan` | `sudo` from `netcheck`/`nettop` | **MacPorts only**, where the binary and its whole directory chain are root-owned and not a symlink; pinned to `--interface=en<N> --localnet --ignoredups`. Never on Homebrew (user-writable prefix; `-W` writes files as root) |
 | LuLu network extension, BlockBlock daemon | Their own installers, approved by you in System Settings | Not via the suite |
 
@@ -35,11 +37,17 @@ macOS 27 ARP-cache agent — runs as you. probesource's privileged tactics use
 
 - **No wildcard in a NOPASSWD rule.** CI renders every sudoers template and
   the kill-switch helper rule, runs `visudo -c` on them, and fails on `*` or `?`.
-- **A passwordless root binary sits only in a root-only directory chain.** The
-  installer refuses to install the helper if `/Library/PrivilegedHelperTools`
-  is not root-only; `warp-killswitch status` re-checks its own path so drift is
-  visible. A NOPASSWD `arp-scan` rule is written only after the same check and
-  never for a symlink.
+- **Every program root runs sits in a root-only directory chain** — not only the
+  NOPASSWD helper. The installer refuses to install the helper if
+  `/Library/PrivilegedHelperTools` is not root-only; `warp-killswitch status`
+  re-checks its own path so drift is visible. A NOPASSWD `arp-scan` rule is
+  written only after the same check and never for a symlink. The helper's own
+  `PATH` excludes `/usr/local/bin`; `warp-cli` and `sleepwatcher` are checked as
+  described in the table above before they are executed.
+- **Every app is held to one identity standard however it arrived.** A vendor
+  download, a Homebrew cask and an app that was already installed all have to
+  pass the same `codesign` requirement: intact signature, Apple Developer ID
+  anchor, the vendor's Team ID.
 - **Root never writes into a user's home.** Files under `~/Library` and
   `~/Documents` are written as the owning user (`sudo -u`), so a planted symlink
   can at most overwrite what that user could already overwrite.
@@ -89,8 +97,16 @@ macOS 27 ARP-cache agent — runs as you. probesource's privileged tactics use
   It only receives lines when something is wrong; the helper's own log is
   rotated at 2 MB.
 - **`uninstall.sh` leaves DNS settings, the firewall, WARP, the package manager
-  and the Objective-See tools in place.** Removing them could cut you off or is
-  yours to decide; the script says what it left.
+  and the Objective-See tools in place by default.** Removing them could cut you
+  off or is yours to decide; the script says what it left, and
+  `uninstall.sh --full` offers to restore each one separately.
+- **The default failure policy is fail-open.** When WARP cannot be repaired,
+  plain internet is restored. Choose `sudo warp-killswitch policy strict` if
+  untunnelled traffic is worse for you than being offline; the trade-offs of
+  each are in the kill-switch README.
+- **netwatch is a host sensor, not an IDS.** It sees only what the Application
+  Firewall logs; no alert does not mean no scan, and its gateway check is a
+  change heuristic, not evil-twin detection (the BSSID is often redacted).
 
 ## Dependencies and CVE status
 

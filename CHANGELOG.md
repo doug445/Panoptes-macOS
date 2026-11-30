@@ -3,6 +3,105 @@
 All notable changes to Panoptes-macOS (macOS-SecureNetwork-Suite until 4.1) are recorded here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [4.3.0] — 2026-11-29 — review fixes: root-execution trust, fail-closed policy, honest reporting
+
+Fixes from an external review of 4.2.1. probesource is unchanged (the review's
+probesource suggestions were deliberately not taken up in this release).
+
+### Security
+- **The root helper trusted `warp-cli` through `/usr/local/bin`** (Critical). It ran
+  `/usr/local/bin/warp-cli`, falling back to a `PATH` lookup that began with
+  `/usr/local/bin` — a user-owned directory on any Mac that ever had an Intel Homebrew
+  and on many Apple-silicon Macs, where the symlink can be repointed. It now runs only
+  the in-bundle binary, after checking its directory chain is root-only (with the single
+  stock exception of `/Applications`, `root:admin 0775`) and that `codesign` proves
+  Cloudflare's Developer ID (`68WVV388M8`); re-checked whenever the file changes. The
+  helper's and its installer's `PATH` no longer include `/usr/local/bin` at all.
+- **The optional sleepwatcher LaunchDaemon ran whatever `sleepwatcher` it found as root**
+  (Critical), including Homebrew's under the user-owned `/opt/homebrew`. Now only a binary
+  whose whole directory chain is root-only qualifies (in practice MacPorts); the daemon runs
+  the helper, which repeats that check at every start before exec'ing it; an existing hook
+  pointing at a user-writable binary is removed on reinstall.
+- **App identity is checked the same way however an app arrived.** An app that was already
+  installed, and an app Homebrew just installed, used to be accepted without any check; they
+  now go through the same `codesign` requirement as a vendor download — and that requirement
+  now proves the certificate chains to Apple's Developer ID anchor (`-R`) instead of reading
+  the Team ID a certificate merely claims. Installed apps are checked without `--strict`,
+  which Finder's own `FinderInfo` xattr trips on otherwise intact apps.
+
+### Added
+- **Failure policy for the kill-switch: `open` (fail-open recovery, the default and the
+  previous behaviour) or `strict` (fail-closed privacy).** Strict loads a `pf` anchor of the
+  suite's own that blocks all non-tunnel outbound traffic (DHCP, IPv6 ND and the WARP edge
+  excepted, never port 53), holds its own `pf` enable reference, is re-asserted by the
+  watchdog and re-applied at boot by `local.warp-killswitch.policy`. `warp-killswitch policy
+  [open|strict]`, `enforce`; installer `--policy`. Changing it always needs the password.
+  The menu shows the policy and refuses ProtonVPN *Connect* under strict.
+- `uninstall.sh --full`: a guided cleanup, one prompt per item the default uninstall
+  leaves in place (DNS, profiles, ALF stealth/logging, ALF itself, Firefox `user.js`, WARP
+  via Cloudflare's uninstaller, KnockKnock, logs and state).
+- `docs/TESTING.md`: the kill-switch regression matrix across T2 Intel, M1 and M2, with
+  procedures and pass conditions, including the cases the first run left open.
+- `tests/killswitch-regression.sh`: the matrix, automated — every row injects its fault,
+  checks the fault happened, then checks the response; restores the Mac on exit. Every row
+  passes on an M1 Pro, macOS 27.2.1 — the strict rows (10–14) on the release build, the rest
+  on an earlier 4.3 build (see `docs/TESTING.md` for which is which). A real captive portal
+  and a real reboot (`--reboot-prep` / `--reboot-verify`) are still to be run. CI lints
+  `tests/` like everything else.
+
+### Fixed during the release runs
+- Strict mode's pass rules were stateless and pre-empted WARP's stateful rules, so WARP's
+  lockdown dropped its own edge's replies and the tunnel could not come back. They keep
+  state now, interface-bound on tunnel interfaces.
+- A watchdog tick could re-load the strict block just after `policy open` removed it. Every
+  change to the anchor now happens under the helper's mutex, and in the open policy the
+  watchdog removes any stray block.
+
+### Fixed after two code reviews of the release candidate
+- Strict mode: an expired gateway ARP entry read as "link down" (the ARP-forcing probe
+  cannot pass the block), so a dead daemon was never healed. The link is judged by interface
+  state when the block makes ARP unforceable.
+- A malformed `strict-allow` line made pfctl reject the whole anchor — no block under a
+  fail-closed policy. Entries are validated properly (octets, prefixes, IPv6 group rules),
+  and a load that still fails falls back to the block without the exceptions, never to none.
+- The helper's mutex is now a kernel lock (`/usr/bin/lockf` on the root-only
+  `/var/run/warp-killswitch.lock`), released by the kernel the instant its holder exits. The
+  hand-made mkdir + pid lock it replaces had, across three reviews, a fresh race in every
+  version: stale takeover by two contenders, pid reuse after a reboot silently disabling the
+  strict guard, a clock step looking like a new boot. Every state-changing command re-runs
+  itself under the lock via its real root-only path, never through the `/usr/local/bin` link.
+- `warp-cli` runs as a verified root-only copy, closing the window between checking the
+  bundle's file and executing it.
+- Mac App Store copies of the listed apps are accepted (Apple's App Store signature plus the
+  vendor's Team ID); an app that fails the identity check is no longer launched by the
+  installer (xbar, LuLu, BlockBlock).
+- netcheck no longer stops scanning profiles at one without a display name; netcheck and the
+  uninstaller no longer need `plutil -extract … raw` (macOS 12+).
+- Uninstall stops the watchdog and boot job before lifting the block, and lifts it directly
+  if the helper cannot.
+
+### Changed
+- **netcheck reports three states** — verified, not in place, *not verified* — plus
+  weakened; a check that could not run is no longer shown as a pass.
+  - New: **patch level**, comparing the running build with the newest public release of
+    that major in Apple's update catalog; the old line now says only that the *generation*
+    is supported.
+  - New: **Startup Security on Apple silicon** (Full / Reduced / Permissive, via `bputil -d -v <boot volume group>`, so a second installed OS such as the Asahi stub cannot make it prompt).
+  - FileVault is reported as *encryption* status, with recovery-key existence on its own line.
+  - The encrypted-DNS check no longer passes on the word `DNSSettings`: it reads protocol and
+    server from the installed profile, compares with the suite's resolver, checks macOS loaded
+    it, and states that which resolver actually answers is not verifiable.
+  - `/etc/sudoers.d/panoptes-netcheck` now pins `profiles show -type configuration -output
+    stdout-xml`, `bputil -d -v <this Mac's boot volume group>` (Apple silicon) and `fdesetup has{personal,institutional}recoverykey` (all
+    read-only) in place of `profiles show -type configuration`. Re-run
+    `./install.sh --only sudoers,netcheck`.
+- **netwatch** calls 5 blocked attempts from one source a *Probe Burst* unless they span
+  at least 3 distinct destination ports (*Port Scan Detected*); sends one informational
+  *New Network Identity* notice per new network, saying whether the BSSID was available;
+  says so when no gateway identity can be read; and documents itself as a host sensor and
+  a gateway-change heuristic, not an IDS or evil-twin detector.
+- xbar plugin 3.4 (policy line, strict-aware labels).
+
 ## [4.2.1] — 2026-10-24 — kill-switch installer messages
 
 ### Fixed

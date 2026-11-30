@@ -280,11 +280,14 @@ fi
 # "allow installed applications" covers WARP, ProtonVPN and xbar.
 if want objective-see; then
     hdr "Objective-See: LuLu, KnockKnock, BlockBlock"
+    OS_UNTRUSTED=""
     for app in LuLu KnockKnock BlockBlock; do
         app_install "$app"; rc=$?
         case $rc in 0|2) ;; *) fail "install $app" ;; esac
+        [ "$rc" -eq 3 ] && OS_UNTRUSTED="$OS_UNTRUSTED $app"   # present but NOT Objective-See's: never launch it
     done
-    if [ -d /Applications/LuLu.app ]; then
+    trusted_os() { case " $OS_UNTRUSTED " in *" $1 "*) return 1 ;; esac; return 0; }
+    if [ -d /Applications/LuLu.app ] && trusted_os LuLu; then
         if systemextensionsctl list 2>/dev/null | grep -F com.objective-see.lulu.extension | grep -q 'activated enabled'; then
             grn "  LuLu network extension active"
         else
@@ -293,14 +296,14 @@ if want objective-see; then
             ylw "    extension in $(ext_pane)"
         fi
     fi
-    if [ -d "$(app_path BlockBlock)" ]; then
+    if [ -d "$(app_path BlockBlock)" ] && trusted_os BlockBlock; then
         if launchctl print system/com.objective-see.blockblock 2>/dev/null | grep -q 'state = running'; then
             grn "  BlockBlock daemon running"
         else
             ylw "  BlockBlock: give it Full Disk Access (System Settings › Privacy & Security), then re-run"
         fi
     fi
-    [ -d /Applications/KnockKnock.app ] && echo "  KnockKnock: run it now and after installing anything — it scans on demand, nothing runs in the background"
+    [ -d /Applications/KnockKnock.app ] && trusted_os KnockKnock && echo "  KnockKnock: run it now and after installing anything — it scans on demand, nothing runs in the background"
 fi
 
 # ---- dns --------------------------------------------------------------------
@@ -334,6 +337,18 @@ if want sudoers; then
             printf '%s ALL=(root) NOPASSWD: %s --interface=en[0-9] --localnet --ignoredups, %s --interface=en[1-9][0-9] --localnet --ignoredups, %s --localnet --ignoredups\n' \
                 "$USER" "$ARPSCAN" "$ARPSCAN" "$ARPSCAN" >> "$tmp"
             grn "  arp-scan is root-owned ($ARPSCAN) — pinned NOPASSWD rule added"
+        fi
+        # bputil -d (Startup Security, read-only) on Apple silicon, pinned to the booted
+        # volume group: with more than one OS installed a bare -d prompts for one, and a
+        # rule naming a variable UUID would be a wildcard. Re-run after reinstalling macOS.
+        if [ "$name" = panoptes-netcheck ] && [ "$ARCH" = arm64 ] && [ -x /usr/bin/bputil ]; then
+            VGUID=$(/usr/sbin/diskutil info / 2>/dev/null | awk '/APFS Volume Group:/ {print $NF; exit}')
+            if printf '%s' "$VGUID" | grep -qE '^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$'; then
+                printf '%s ALL=(root) NOPASSWD: /usr/bin/bputil -d -v %s\n' "$USER" "$VGUID" >> "$tmp"
+                grn "  bputil -d pinned to this Mac's boot volume group ($VGUID)"
+            else
+                ylw "  could not read the boot volume group — netcheck's Startup Security line will say 'not verified'"
+            fi
         fi
         if sudo /usr/sbin/visudo -cf "$tmp" >/dev/null; then
             sudo /usr/bin/install -m 0440 -o root -g wheel "$tmp" "/etc/sudoers.d/$name" \
@@ -398,8 +413,27 @@ if want killswitch; then
     mkdir -p "$HOME/Library/Application Support/xbar/plugins" "$HOME/Documents/SwiftBar"
     # Apple's bash, never Homebrew's: on macOS 27 a Homebrew-rooted process reads an
     # empty ARP table, which would blind the installer's self-test (see netfix).
-    sudo /bin/bash "$C/warp-killswitch/install.sh" --user "$USER" || fail "warp-killswitch install"
-    [ -d /Applications/xbar.app ] && { pgrep -x xbar >/dev/null || open -g -a xbar; }
+    ks_menu=""
+    if [ -d /Applications/xbar.app ]; then
+        read -r _c xbar_team _m <<EOF
+$(app_meta xbar)
+EOF
+        app_team_ok /Applications/xbar.app "$xbar_team" installed || ks_menu="--no-menu"
+    fi
+    # shellcheck disable=SC2086  # $ks_menu is one flag or nothing
+    sudo /bin/bash "$C/warp-killswitch/install.sh" --user "$USER" $ks_menu || fail "warp-killswitch install"
+    # Checked here, not only in deps (which --only/--skip may leave out): an xbar.app that
+    # is not xbar's would run the menu plugin, which drives the NOPASSWD kill-switch helper.
+    if [ -d /Applications/xbar.app ]; then
+        read -r _c xbar_team _m <<EOF
+$(app_meta xbar)
+EOF
+        if app_team_ok /Applications/xbar.app "$xbar_team" installed; then
+            pgrep -x xbar >/dev/null || open -g -a xbar
+        else
+            red "  /Applications/xbar.app is NOT signed by xbar ($xbar_team): menu plugin not installed, xbar not started"
+        fi
+    fi
 fi
 
 # ---- netfix -----------------------------------------------------------------

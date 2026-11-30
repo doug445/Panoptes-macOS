@@ -37,8 +37,10 @@
 #   pkg_root_owned PATH        0 if PATH and every parent dir are root-owned and not
 #                              group/world-writable (safe target for a NOPASSWD rule)
 #   app_install APP            Cloudflare WARP | xbar | ProtonVPN | LuLu | KnockKnock |
-#                              BlockBlock — cask on Homebrew, signature-verified vendor
-#                              download otherwise
+#                              BlockBlock — cask on Homebrew, vendor download otherwise.
+#                              Every path ends in the same Developer ID + Team ID check,
+#                              including an app that was already installed (rc 3 = present
+#                              but not the expected publisher)
 #   app_path APP               where APP lives once installed
 #
 # Callers provide grn/ylw/red/fail (install.sh does); fallbacks are defined below.
@@ -245,21 +247,56 @@ app_path() {
     esac
 }
 
-# Verify an .app is signed by the expected Team ID (and the signature is intact).
+# app_team_ok APP TEAM [installed]
+# 0 if APP's signature is intact AND chains to Apple's Developer ID anchor with the given
+# Team ID. This is a code-requirement check (-R), not a read of `codesign -dv`'s
+# TeamIdentifier line: that line is whatever the signing certificate claims, and a
+# self-made certificate can claim any Team ID; the requirement also proves Apple issued it.
+# "installed" drops --strict and nothing else. An app that has sat in /Applications picks
+# up Finder's own com.apple.FinderInfo xattr, which --strict rejects as "detritus" although
+# the signature and every sealed resource are intact (the launch-time check ignores it).
+# Freshly downloaded copies are still checked with --strict before they are installed.
+# Mac App Store copies are re-signed by Apple's shared "Apple Mac OS Application Signing"
+# certificate, whose OU is not the developer's Team ID, so they fail the Developer ID form.
+# They pass instead if the signature chains to Apple's App Store signing certificate (OID
+# 1.2.840.113635.100.6.1.9) AND the signed CodeDirectory names the expected team.
 app_team_ok() {
-    /usr/bin/codesign --verify --deep --strict "$1" 2>/dev/null \
-        && /usr/bin/codesign -dv "$1" 2>&1 | grep -qx "TeamIdentifier=$2"
+    local strict="--strict"
+    [ "${3:-}" = installed ] && strict=""
+    # shellcheck disable=SC2086  # $strict is one flag or nothing
+    /usr/bin/codesign --verify --deep $strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$2\"" "$1" 2>/dev/null && return 0
+    # shellcheck disable=SC2086
+    /usr/bin/codesign --verify --deep $strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.9] exists' "$1" 2>/dev/null \
+        && [ "$(/usr/bin/codesign -dv "$1" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')" = "$2" ]
+}
+
+# The same identity check whichever way an app arrived — already on disk, from a Homebrew
+# cask, or from a vendor download. 0 = verified; 3 = present but NOT the expected identity.
+app_verify_installed() {
+    local app="$1" team="$2" dest="$3" how="$4"
+    if app_team_ok "$dest" "$team" installed; then
+        grn "  $app.app $how — signed by Developer ID team $team ($(/usr/bin/defaults read "$dest/Contents/Info" CFBundleShortVersionString 2>/dev/null))"
+        return 0
+    fi
+    red "  $app.app $how, but it is NOT validly signed by Developer ID team $team — not trusting it."
+    red "    Inspect: codesign -dv --verbose=2 '$dest'   Then replace it with the vendor's build and re-run."
+    return 3
 }
 
 app_install() {
     local app="$1" cask team minos tmp url mnt src ver dest
     dest=$(app_path "$app")
-    [ -d "$dest" ] && { grn "  $app.app present"; return 0; }
     read -r cask team minos <<EOF
 $(app_meta "$app")
 EOF
+    # Already installed (by hand, by an earlier run, or by Homebrew): verify, don't assume.
+    [ -d "$dest" ] && { app_verify_installed "$app" "$team" "$dest" "present"; return $?; }
     if [ "$PKG_MGR" = homebrew ]; then
-        echo "  brew install --cask $cask"; brew install --cask "$cask"; return $?
+        # Homebrew checks the cask's checksum; the suite still checks the identity of what
+        # actually landed, to the same standard as a direct download.
+        echo "  brew install --cask $cask"; brew install --cask "$cask" || return 1
+        [ -d "$dest" ] || { red "  brew reported success but $dest does not exist"; return 1; }
+        app_verify_installed "$app" "$team" "$dest" "installed by Homebrew"; return $?
     fi
     tmp=$(mktemp -d)
     case "$app" in
@@ -335,6 +372,6 @@ EOF
             [ -n "$mnt" ] && /usr/bin/hdiutil detach -quiet "$mnt" ;;
     esac
     rm -rf "$tmp"
-    [ -d "$dest" ] && app_team_ok "$dest" "$team" \
-        && grn "  $app installed ($(/usr/bin/defaults read "$dest/Contents/Info" CFBundleShortVersionString 2>/dev/null))"
+    [ -d "$dest" ] || return 1
+    app_verify_installed "$app" "$team" "$dest" "installed"
 }

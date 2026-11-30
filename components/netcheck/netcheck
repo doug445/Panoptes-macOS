@@ -92,27 +92,94 @@ fi
 
 # Platform integrity — what the OS itself still guarantees. All green on a stock Mac;
 # on OpenCore Legacy Patcher (OCLP) Macs and old releases this says what is missing.
+#
+# Three states, never two. A check that could not run is NOT a pass: absence of a detected
+# problem is not proof that a control is in place.
+#   ● green   verified in place        ● yellow  verified, but weakened / differs from intended
+#   ● red     verified NOT in place    ○ yellow  NOT VERIFIED (could not check — says why)
+ok()   { echo -e "  ${GREEN}●${NC} $*"; }
+weak() { echo -e "  ${YELLOW}●${NC} $*"; }
+bad()  { echo -e "  ${RED}●${NC} $*"; }
+unk()  { echo -e "  ${YELLOW}○${NC} $* ${YELLOW}[not verified]${NC}"; }
+
+# version_ge A B — dotted numeric versions, A >= B
+version_ge() {
+    local IFS=. i x y
+    local -a a b
+    read -r -a a <<< "$1"; read -r -a b <<< "$2"
+    for (( i = 0; i < ${#a[@]} || i < ${#b[@]}; i++ )); do
+        x=${a[i]:-0}; y=${b[i]:-0}; x=${x%%[!0-9]*}; y=${y%%[!0-9]*}
+        (( 10#${x:-0} > 10#${y:-0} )) && return 0
+        (( 10#${x:-0} < 10#${y:-0} )) && return 1
+    done
+    return 0
+}
+
+# catalog_latest -> "VERSION model|major" — the newest public release of THIS macOS major in
+# Apple's software-update catalog (gdmf.apple.com/v2/pmv, what Software Update consults).
+# Matched by this Mac's device ID when the catalog lists it, else by major version alone.
+# Exit 1 = catalog unreachable, 2 = fetched but unreadable. Parsed with plutil -convert +
+# PlistBuddy, which every supported macOS has (`plutil -extract ... raw` needs macOS 12+).
+catalog_latest() {
+    local f x i v dev devs best="" best_any=""
+    f=$(mktemp) || return 1; x="$f.plist"
+    if ! curl -fsS --max-time 6 https://gdmf.apple.com/v2/pmv -o "$f" 2>/dev/null; then rm -f "$f"; return 1; fi
+    if ! plutil -convert xml1 -o "$x" "$f" 2>/dev/null; then rm -f "$f" "$x"; return 2; fi
+    dev=$(sysctl -n hw.target 2>/dev/null || true)                     # Apple silicon: e.g. J316sAP
+    [[ -n "$dev" ]] || dev=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/"board-id"/{print $4; exit}' || true)
+    i=0
+    while v=$(/usr/libexec/PlistBuddy -c "Print :PublicAssetSets:macOS:$i:ProductVersion" "$x" 2>/dev/null); do
+        if [[ "${v%%.*}" == "$os_maj" ]]; then
+            if [[ -z "$best_any" ]] || ! version_ge "$best_any" "$v"; then best_any=$v; fi
+            devs=$(/usr/libexec/PlistBuddy -c "Print :PublicAssetSets:macOS:$i:SupportedDevices" "$x" 2>/dev/null || true)
+            if [[ -n "$dev" ]] && grep -qx "[[:space:]]*$dev" <<< "$devs"; then
+                if [[ -z "$best" ]] || ! version_ge "$best" "$v"; then best=$v; fi
+            fi
+        fi
+        i=$((i + 1))
+    done
+    rm -f "$f" "$x"
+    if [[ -n "$best" ]]; then echo "$best model"; elif [[ -n "$best_any" ]]; then echo "$best_any major"; else return 2; fi
+}
+
 section "PLATFORM INTEGRITY"
-os_ver=$(sw_vers -productVersion); os_maj=${os_ver%%.*}
+echo -e "  ${GREEN}●${NC} verified   ${YELLOW}●${NC} weakened/differs   ${RED}●${NC} not in place   ${YELLOW}○${NC} not verified"
+os_ver=$(sw_vers -productVersion); os_maj=${os_ver%%.*}; os_build=$(sw_vers -buildVersion 2>/dev/null || true)
 # Apple ships security fixes for the current macOS and the two before it (list as of 2026-10).
+# This says which GENERATION is still supported — not whether this Mac has the patches.
 SUPPORTED_MAJORS="27 26 15"
 if [[ " $SUPPORTED_MAJORS " == *" $os_maj "* ]]; then
-    echo -e "  ${GREEN}●${NC} macOS $os_ver — receives Apple security updates"
+    ok "macOS $os_ver ($os_build) — supported generation: Apple still ships security updates for macOS $os_maj"
 else
-    echo -e "  ${RED}●${NC} macOS $os_ver — no longer receives full Apple security updates (supported: $SUPPORTED_MAJORS)"
+    bad "macOS $os_ver ($os_build) — macOS $os_maj no longer receives full Apple security updates (supported: $SUPPORTED_MAJORS)"
+fi
+# Patch level: is this the newest build of that generation?
+latest=$(catalog_latest) && cat_rc=0 || cat_rc=$?
+if (( cat_rc == 0 )); then
+    lv=${latest% *}; how=${latest#* }
+    [[ "$how" == major ]] && how=" (matched by major version; this model is not listed by ID)" || how=""
+    if version_ge "$os_ver" "$lv"; then
+        ok "Patch level: current — $os_ver is the newest public macOS $os_maj release in Apple's catalog$how"
+    else
+        bad "Patch level: OUT OF DATE — macOS $lv is available, this Mac runs $os_ver$how. System Settings › General › Software Update"
+    fi
+elif (( cat_rc == 2 )); then
+    unk "Patch level: Apple's update catalog was fetched but had no macOS $os_maj entry this script could read"
+else
+    unk "Patch level: Apple's update catalog (gdmf.apple.com) was unreachable — the build could not be compared"
 fi
 oclp=$(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:OCLP-Version 2>/dev/null | awk '{print $2}' || true)
 if [[ -n "$oclp" || -d "/Library/Application Support/Dortania" ]]; then
-    echo -e "  ${YELLOW}●${NC} OpenCore Legacy Patcher ${oclp:+$oclp }— unsupported hardware ($(sysctl -n hw.model)); expect reduced protections below"
+    weak "OpenCore Legacy Patcher ${oclp:+$oclp }— unsupported hardware ($(sysctl -n hw.model)); expect reduced protections below"
     echo -e "    ${YELLOW}↳${NC} A gentle reminder: OCLP trades away protections this suite cannot restore. For a Mac you"
     echo -e "      depend on, prefer supported hardware, your model's last supported macOS, or Linux."
 fi
 sip=$(csrutil status 2>/dev/null </dev/null | head -1 || true)
 case "$sip" in
-    *"status: enabled."*) echo -e "  ${GREEN}●${NC} System Integrity Protection: enabled" ;;
-    *"status: disabled"*) echo -e "  ${RED}●${NC} System Integrity Protection: DISABLED — root can modify system files and protected processes" ;;
-    "")                   echo -e "  ${YELLOW}●${NC} System Integrity Protection: unknown" ;;
-    *)                    echo -e "  ${YELLOW}●${NC} System Integrity Protection: custom configuration (partially disabled — typical of OCLP)" ;;
+    *"status: enabled."*) ok "System Integrity Protection: enabled" ;;
+    *"status: disabled"*) bad "System Integrity Protection: DISABLED — root can modify system files and protected processes" ;;
+    "")                   unk "System Integrity Protection: csrutil gave no answer" ;;
+    *)                    weak "System Integrity Protection: custom configuration (partially disabled — typical of OCLP)" ;;
 esac
 # diskutil reports the booted volume's seal directly. csrutil authenticated-root is only the
 # fallback: with a second macOS install (e.g. the Asahi Linux stub) it asks which one to check
@@ -124,31 +191,81 @@ case "$ssv" in
     *)       ssv=$(csrutil authenticated-root status 2>/dev/null </dev/null | grep -m1 'Authenticated Root status' || true) ;;
 esac
 if [[ "$ssv" == *enabled* ]]; then
-    echo -e "  ${GREEN}●${NC} Signed system volume: sealed"
+    ok "Signed system volume: sealed"
 elif [[ -n "$ssv" ]]; then
-    echo -e "  ${RED}●${NC} Signed system volume: NOT sealed (root patches modify the system; tampering is no longer detected)"
+    bad "Signed system volume: NOT sealed (root patches modify the system; tampering is no longer detected)"
+else
+    unk "Signed system volume: neither diskutil nor csrutil reported the seal"
 fi
 bootargs=$(nvram boot-args 2>/dev/null | cut -f2- || true)
 if [[ "$bootargs" =~ amfi|ipc_control_port_options|cs_enforcement_disable ]]; then
-    echo -e "  ${RED}●${NC} AMFI / code-signing enforcement weakened by boot-args: $bootargs"
+    bad "AMFI / code-signing enforcement weakened by boot-args: $bootargs"
 else
-    echo -e "  ${GREEN}●${NC} AMFI: no boot-args disabling code-signing enforcement"
+    ok "AMFI: no boot-args disabling code-signing enforcement"
 fi
-sbp=$(nvram 94B73556-2197-4702-82A8-3E1337DAFBFB:AppleSecureBootPolicy 2>/dev/null | awk '{print $2}' || true)
-case "$sbp" in   # T2 Macs only; earlier Intel Macs have no Secure Boot
-    %02) echo -e "  ${GREEN}●${NC} Secure Boot (T2): Full Security" ;;
-    %01) echo -e "  ${YELLOW}●${NC} Secure Boot (T2): Medium Security" ;;
-    %00) echo -e "  ${RED}●${NC} Secure Boot (T2): No Security" ;;
-esac
+# Startup security. Apple silicon keeps a per-macOS LocalPolicy (Full / Reduced /
+# Permissive), readable only as root through `bputil -d` (pinned NOPASSWD rule in
+# /etc/sudoers.d/panoptes-netcheck). T2 Intel Macs keep Full / Medium / No Security in NVRAM.
+if [[ "$(uname -m)" == arm64 ]]; then
+    # bputil's exit status and stream are not a reliable success signal (it prints a
+    # "not meant for normal users" banner and may report on stderr), so capture both
+    # streams, ignore the status, and judge by whether a Security Mode line is present.
+    # -v names the booted macOS's volume group: with a second OS installed (the Asahi stub,
+    # another macOS) a bare -d stops to ask which one. Same UUID the sudoers rule pins.
+    vguid=$(diskutil info / 2>/dev/null | awk '/APFS Volume Group:/ {print $NF; exit}' || true)
+    if [[ "$vguid" =~ ^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$ ]]; then
+        bp=$(sudo -n /usr/bin/bputil -d -v "$vguid" 2>&1 </dev/null || true)
+    else
+        bp=$(sudo -n /usr/bin/bputil -d 2>&1 </dev/null || true)
+    fi
+    smode=$(printf '%s\n' "$bp" | awk -F: '/^ *Security Mode:/ {split($2, w, " "); print w[1]; exit}' || true)
+    kexts=$(printf '%s\n' "$bp" | awk -F: '/^ *3rd Party Kexts Status:/ {split($2, w, " "); print w[1]; exit}' || true)
+    case "$smode" in
+        Full)       ok "Startup Security (Apple silicon): Full Security" ;;
+        Reduced)    weak "Startup Security (Apple silicon): Reduced Security — older or third-party-signed OS components may boot${kexts:+; third-party kexts: $kexts}" ;;
+        Permissive) bad "Startup Security (Apple silicon): Permissive Security — SIP/SSV protections can be turned off${kexts:+; third-party kexts: $kexts}" ;;
+        *)  if [[ "$bp" == *"password is required"* || "$bp" == *"not allowed"* ]]; then
+                unk "Startup Security (Apple silicon): needs root (bputil -d -v $vguid) — run ./install.sh --only sudoers for the pinned rule (again after reinstalling macOS)"
+            else
+                unk "Startup Security (Apple silicon): bputil -d gave no Security Mode line (first line: $(printf '%s\n' "$bp" | grep -m1 . || echo 'no output'))"
+            fi ;;
+    esac
+else
+    sbp=$(nvram 94B73556-2197-4702-82A8-3E1337DAFBFB:AppleSecureBootPolicy 2>/dev/null | awk '{print $2}' || true)
+    case "$sbp" in   # T2 Macs only; earlier Intel Macs have no Secure Boot
+        %02) ok "Secure Boot (T2): Full Security" ;;
+        %01) weak "Secure Boot (T2): Medium Security" ;;
+        %00) bad "Secure Boot (T2): No Security" ;;
+        *)   unk "Secure Boot: not reported (no T2 chip on this Intel Mac, or NVRAM unreadable)" ;;
+    esac
+fi
 if spctl --status 2>/dev/null | grep -q 'assessments enabled'; then
-    echo -e "  ${GREEN}●${NC} Gatekeeper: enabled"
+    ok "Gatekeeper: enabled"
 else
-    echo -e "  ${RED}●${NC} Gatekeeper: DISABLED — unsigned apps run without warning"
+    bad "Gatekeeper: DISABLED — unsigned apps run without warning"
 fi
-if fdesetup status 2>/dev/null | grep -q 'FileVault is On'; then
-    echo -e "  ${GREEN}●${NC} FileVault: on"
-else
-    echo -e "  ${YELLOW}●${NC} FileVault: $(fdesetup status 2>/dev/null | head -1)"
+# FileVault: encryption state and recovery readiness are different questions. `fdesetup
+# status` answers only the first. Whether a recovery key exists needs root (pinned rule);
+# whether YOU can still reach that key is not something any tool on this Mac can verify.
+fv=$(fdesetup status 2>/dev/null | head -1 || true)
+case "$fv" in
+    "FileVault is On.")  ok "FileVault encryption: on (encryption status only — recovery is the next line)" ;;
+    "FileVault is Off.") bad "FileVault encryption: OFF — the disk is readable by anyone holding the Mac" ;;
+    "")                  unk "FileVault encryption: fdesetup gave no answer" ;;
+    *)                   weak "FileVault encryption: $fv" ;;
+esac
+if [[ "$fv" == "FileVault is On." ]]; then
+    prk=$(sudo -n /usr/bin/fdesetup haspersonalrecoverykey 2>/dev/null </dev/null || true)
+    irk=$(sudo -n /usr/bin/fdesetup hasinstitutionalrecoverykey 2>/dev/null </dev/null || true)
+    if [[ "$prk" == true ]]; then
+        ok "FileVault recovery: a personal recovery key exists — that it is stored somewhere you can reach is up to you"
+    elif [[ "$irk" == true ]]; then
+        ok "FileVault recovery: an institutional recovery key exists (escrowed by your organisation)"
+    elif [[ "$prk" == false && "$irk" == false ]]; then
+        unk "FileVault recovery: no personal or institutional recovery key — recovery relies on iCloud, if you chose it. Check System Settings › Privacy & Security › FileVault"
+    else
+        unk "FileVault recovery: needs root (fdesetup haspersonalrecoverykey) — run ./install.sh --only sudoers for the pinned rule"
+    fi
 fi
 
 # Listening ports
@@ -215,21 +332,77 @@ if [[ -n "$wifi_iface" ]]; then
         echo "$wifi_dns" | sed 's/^/    /'
     fi
 fi
-
-# DoT/DoH via configuration profile (macOS 11+)
+# DoT/DoH via configuration profile (macOS 11+). "A profile mentions DNSSettings" is not
+# evidence of encrypted DNS, so each claim is checked separately and labelled:
+#   1. protocol + server     — read from the installed device profile itself (needs root:
+#                              pinned rule `profiles show -type configuration -output stdout-xml`)
+#   2. intended resolver?    — compared with the suite's (dns.adguard-dns.com / dns.conf DOH_URL)
+#   3. loaded by macOS?      — the server appears in the Network Extension store that
+#                              mDNSResponder is configured from
+#   4. answering queries?    — macOS does not say which resolver answered a lookup, so this
+#                              is reported as NOT VERIFIED, with where to look.
 echo ""
 echo -e "  ${BOLD}Encrypted DNS profile:${NC}"
-if command -v profiles &>/dev/null; then
-    dns_profile=$(sudo profiles show -type configuration 2>/dev/null | grep -iE "DNSSettings|DNSProtocol" | head -3 || true)
-    if [[ -n "$dns_profile" ]]; then
-        echo -e "    ${GREEN}Encrypted DNS profile installed${NC}"
-        echo "$dns_profile" | sed 's/^/    /'
-    else
-        echo -e "    ${YELLOW}no DoT/DoH profile detected${NC}"
-        echo -e "    (macOS needs a .mobileconfig profile for system-wide DoT/DoH)"
-    fi
+SUITE_DOH_HOST="dns.adguard-dns.com"                    # the AdGuard-DoH profile's resolver
+conf_doh=$(sed -n 's/^DOH_URL=//p' "${HOME}/.config/panoptes/dns.conf" 2>/dev/null | tr -d "\"'" | tail -1 || true)
+conf_host=${conf_doh#https://}; conf_host=${conf_host%%/*}
+ne_store=/Library/Preferences/com.apple.networkextension.plist
+ne_dump=$(plutil -p "$ne_store" 2>/dev/null || true)     # captured once: `plutil | grep -q` trips pipefail on SIGPIPE
+if ! command -v profiles &>/dev/null; then
+    unk "profiles command unavailable"
+elif ! prof_xml=$(sudo -n /usr/bin/profiles show -type configuration -output stdout-xml 2>/dev/null </dev/null); then
+    unk "reading device profiles needs root — run ./install.sh --only sudoers for the pinned rule"
 else
-    echo -e "    ${YELLOW}profiles command unavailable${NC}"
+    pf=$(mktemp); printf '%s\n' "$prof_xml" > "$pf"
+    found=0; i=0
+    # Loop on the profile itself, not its (optional) display name: one unnamed profile must
+    # not end the scan and hide every profile after it.
+    while /usr/libexec/PlistBuddy -c "Print :_computerlevel:$i" "$pf" >/dev/null 2>&1; do
+        pname=$(/usr/libexec/PlistBuddy -c "Print :_computerlevel:$i:ProfileDisplayName" "$pf" 2>/dev/null \
+                || /usr/libexec/PlistBuddy -c "Print :_computerlevel:$i:ProfileIdentifier" "$pf" 2>/dev/null || echo "profile #$i")
+        j=0
+        while ptype=$(/usr/libexec/PlistBuddy -c "Print :_computerlevel:$i:ProfileItems:$j:PayloadType" "$pf" 2>/dev/null); do
+            if [[ "$ptype" == com.apple.dnsSettings.managed ]]; then
+                found=$((found + 1))
+                base=":_computerlevel:$i:ProfileItems:$j:PayloadContent:DNSSettings"
+                proto=$(/usr/libexec/PlistBuddy -c "Print $base:DNSProtocol" "$pf" 2>/dev/null || true)
+                url=$(/usr/libexec/PlistBuddy -c "Print $base:ServerURL" "$pf" 2>/dev/null || true)
+                sname=$(/usr/libexec/PlistBuddy -c "Print $base:ServerName" "$pf" 2>/dev/null || true)
+                server=${url:-$sname}; host=${server#https://}; host=${host%%/*}
+                case "$proto" in
+                    HTTPS|TLS) ok "\"$pname\": $( [[ "$proto" == HTTPS ]] && echo DoH || echo DoT ) → ${server:-?}" ;;
+                    *)         bad "\"$pname\": DNS settings payload with protocol '${proto:-none}' — NOT encrypted DNS" ;;
+                esac
+                [[ "$proto" == HTTPS || "$proto" == TLS ]] || { j=$((j + 1)); continue; }
+                if [[ -n "$host" && ( "$host" == "$SUITE_DOH_HOST" || "$host" == "$conf_host" ) ]]; then
+                    ok "↳ resolver matches the suite's ($host)"
+                elif [[ "$host" == *.adguard-dns.com ]]; then
+                    # d.adguard-dns.com/dns-query/<id> is an AdGuard DNS account (device) resolver
+                    ok "↳ AdGuard DNS, the suite's provider — your account's resolver ($host)"
+                else
+                    weak "↳ resolver ${host:-?} is not the suite's ($SUITE_DOH_HOST${conf_host:+ / $conf_host}) — fine if you chose it"
+                fi
+                if [[ -n "$host" && -n "$ne_dump" ]] && grep -qF "$host" <<< "$ne_dump"; then
+                    ok "↳ loaded by macOS (present in the Network Extension DNS configuration)"
+                elif [[ -n "$ne_dump" ]]; then
+                    bad "↳ installed but NOT loaded by macOS (absent from the Network Extension configuration)"
+                else
+                    unk "↳ whether macOS loaded it ($ne_store unreadable)"
+                fi
+            fi
+            j=$((j + 1))
+        done
+        i=$((i + 1))
+    done
+    rm -f "$pf"
+    if (( found == 0 )); then
+        bad "no encrypted-DNS (DoH/DoT) device profile installed"
+        echo -e "    (macOS needs a .mobileconfig profile for system-wide DoT/DoH — ./install.sh --only profiles)"
+    fi
+    # Every registered encrypted-DNS configuration (profiles AND apps such as AdGuard or a VPN)
+    ndns=$(grep -cE '"DNSSettings" => <CFKeyedArchiverUID [^>]*>\{value = [1-9]' <<< "$ne_dump" || true)
+    (( ${ndns:-0} > 1 )) && weak "${ndns} encrypted-DNS configurations are registered (profiles and apps); macOS uses only one at a time"
+    unk "which resolver actually answers lookups — macOS does not expose it. System Settings › Network › Filters shows which DNS configuration is Enabled"
 fi
 
 # Test DNS actually resolves via encrypted channel (best-effort)

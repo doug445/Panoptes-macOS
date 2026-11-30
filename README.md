@@ -187,6 +187,7 @@ it is not).
 | **`killswitch`** — `warp-killswitch` | **Tear Down**: disconnect (time-bounded), stop *and disable* the `KeepAlive` daemon so it stays down across reboot, flush the `pf` anchor, delete every route on the utun (v4 and v6), remove its SCDynamicStore keys, drop DNS to DHCP on every service so a **captive portal** can intercept, then **prove** plain internet works and escalate until it does. **Rebuild**: restore DNS verbatim, re-enable, connect, wait for *Connected* **and** a raw-IP check, and roll back to a clean disconnected state if the tunnel never comes. **Heal**: the decision procedure below, on demand. [Details](components/warp-killswitch/README.md) |
 | **watchdog** | A root LaunchDaemon: every 10 s a raw-IP probe (parallel pings, then TCP 443 by address — no DNS). Link up but internet dead for three probes → `heal`. Detects wake-from-sleep by a wall-clock jump and reconnects. Never acts while WARP is torn down or parked. |
 | **macOS 27 re-dispatch** | A menu- or terminal-launched `down`/`up`/`heal` whose caller is subject to the ARP blank re-dispatches itself through an on-demand LaunchDaemon, so it decides from the same clean view the watchdog has. |
+| **failure policy** | What happens when WARP cannot be repaired is a choice, not a fixed behaviour. **`open`** (the default) is *fail-open recovery*: WARP is left off and plain internet is restored and proven — availability first. **`strict`** is *fail-closed privacy*: a `pf` anchor of the suite's own (`com.apple/010.panoptes.warp-strict`) blocks every outbound packet that is not inside a tunnel interface — DHCP, IPv6 neighbour discovery and the WARP edge itself excepted, so the tunnel can come back, and never port 53. It lives in the kernel, so it holds while WARP, its daemon or the watchdog is dead; it holds its own `pf` enable reference so WARP dropping pf does not drop it; a boot LaunchDaemon re-applies it after a restart and the watchdog re-asserts it every 10 s. `sudo warp-killswitch policy strict` / `policy open`; changing it always asks for your password. [Details](components/warp-killswitch/README.md#failure-policy-fail-open-or-fail-closed) |
 
 **How `heal` decides.** Torn down by you → nothing. Link down → not WARP.
 Raw IP works → healthy (purge leftovers of a dead daemon; flush caches if DNS
@@ -196,7 +197,9 @@ daemon → clean disconnect; if the artifacts survive the daemon is wedged →
 hard teardown (DNS kept); if plain internet works and a **captive portal** is
 intercepting → leave WARP off and say so; otherwise retry once and leave WARP
 off on failure. Every path ends with a notification stating the verified
-outcome.
+outcome. Under the **strict** policy no path ends in "WARP off, plain internet
+on": the block stays, a wedged or dead daemon is restarted instead of disabled,
+and the watchdog keeps retrying every minute until the tunnel verifies.
 
 ### The menu-bar toggle
 
@@ -255,9 +258,9 @@ ProtonVPN connection (the app was quit, or it dropped) shows as ⏸️ with a
 |---|---|
 | **`firewall`** | Application Firewall on, **stealth mode**, logging — the input everything below reads. |
 | **`objective-see`** | [Objective-See](https://objective-see.org)'s free, open-source host tools. **LuLu** blocks outbound connections you haven't approved (the Application Firewall only covers inbound). **BlockBlock** alerts when something installs persistence (a launch agent, daemon or login item). **KnockKnock** lists everything already persistent, on demand. Homebrew casks, or the latest GitHub release checked against Objective-See's Team ID. Approve them once: LuLu's network extension and BlockBlock's Full Disk Access. The installer opens LuLu and points you at the pane. In LuLu's first-run window, tick *allow installed applications* so WARP, ProtonVPN and xbar aren't questioned. |
-| **`netwatch`** | A LaunchAgent that streams the unified log for *Stealth Mode connection attempt* drops and raises native notifications: **port-scan alerts** (N probes from one source in a window, broadcast/discovery noise filtered), **gateway-identity detection** (fingerprint `ssid\|gw\|mac\|ll\|bssid`; a MAC or IPv6 link-local change on the *same* network alerts, a BSSID-only change is logged as a roam, a new SSID re-baselines), network-change notices, periodic summaries. Fails loudly: an `ERR` trap logs `FATAL exit=N at line N` so a crash loop under launchd `KeepAlive` is never silent again. |
+| **`netwatch`** | A **host-level sensor**, not a network IDS. A LaunchAgent that streams the unified log for the Application Firewall's *Stealth Mode connection attempt* drops and raises native notifications: **probe bursts** (5 blocked attempts from one source in 60 s) and **port scans** (the same, across at least 3 *distinct* destination ports — a burst is upgraded if more ports follow; broadcast/discovery noise filtered); **gateway-change detection** (fingerprint `ssid\|gw\|mac\|ll\|bssid`; a MAC or IPv6 link-local change on the *same* network alerts, a BSSID-only change is logged as a roam); an informational **New Network Identity** notice on every new network saying what was recorded and whether the BSSID was available (macOS redacts it without Location access), and a notice when no gateway identity can be read at all; periodic summaries. It only sees what ALF logs: traffic ALF allows, or that another firewall drops first, never reaches it, so **no alert does not mean no scan**, and gateway-change detection is a heuristic, not evil-twin detection. Fails loudly: an `ERR` trap logs `FATAL exit=N at line N` so a crash loop under launchd `KeepAlive` is never silent again. |
 | **`nettop`** | Summarises the netwatch drop log by source with MAC, vendor (`arp-scan` or the ARP table) and reverse DNS. |
-| **`netcheck`** | One-shot security report: firewall state, **platform integrity** (macOS still patched by Apple, SIP, sealed system volume, AMFI, T2 Secure Boot, Gatekeeper, FileVault, OpenCore Legacy Patcher detection), listening TCP/UDP ports (localhost-only vs exposed), WARP status and an **exit check** (`warp=on` at the edge), split-tunnel exclusions, live resolvers and the Wi-Fi DNS override, encrypted-DNS profile, ARP table with the gateway marked, recent drops, top drop sources with vendor and rDNS, **MAC randomisation** state, every interface's addresses, public IPv4/IPv6. |
+| **`netcheck`** | One-shot security report in **three states** — ● verified, ● not in place, ○ **not verified** (a check that could not run is never shown as a pass) — plus ● weakened. Firewall state; **platform integrity**: supported macOS *generation* and, separately, **patch level** (the running build compared with the newest public release of that major in Apple's update catalog, `gdmf.apple.com`), SIP, sealed system volume, AMFI, **Startup Security** — Full / Reduced / Permissive on Apple silicon (`bputil -d`, pinned to the booted volume group), Full / Medium / No on T2 — Gatekeeper, FileVault **encryption** and, separately, whether a **recovery key** exists, OpenCore Legacy Patcher detection; listening TCP/UDP ports (localhost-only vs exposed), WARP status and an **exit check** (`warp=on` at the edge), split-tunnel exclusions, live resolvers and the Wi-Fi DNS override; the **encrypted-DNS profile** checked claim by claim (protocol and server read from the installed profile, whether it is the suite's resolver, whether macOS loaded it — and an explicit *not verified* for which resolver actually answers, which macOS does not expose); ARP table with the gateway marked, recent drops, top drop sources with vendor and rDNS, **MAC randomisation** state, every interface's addresses, public IPv4/IPv6. |
 | **`probesource`** | **The centrepiece.** Investigate any address — a firewall drop, a probe, a live connection. Pick it from the netwatch log, the unified-log firewall history, the live `lsof` table, or type one in. Passive tactics never send a packet to the target (whois, rDNS, GeoIP/ASN, drop and netwatch history, ARP/NDP + OUI vendor, live sockets, `pf` state and table membership, a short capture, a `p0f` fingerprint listener, plus macOS-only `scutil` reachability, Bonjour, process-attributed `pktap` capture, `pflog`, pf rules, per-process `nettop`). Active and aggressive tactics escalate through ping, traceroute, nmap, SMB/SNMP/IKE/SSL enumeration, masscan and nping across six relentless rounds. [Details](components/probesource/README.md) |
 | **`netfix`** | The **macOS 27 ARP blank** workaround: `detect.sh` measures whether a Homebrew- or MacPorts-rooted process sees an empty ARP table on this machine; if so, an Apple-rooted (`/bin/sh`) LaunchAgent publishes the table every 15 s and every tool reads it through `arp_table()` — direct read first, cache only when the direct read is empty and the cache is under 120 s old. A stale cache would hide exactly the spoofing netwatch exists to catch, so staleness is refused and reported. The agent **retires itself** once a macOS or Homebrew update makes the ARP table readable again (three confirmed verdicts, ten minutes apart). [Details](components/macos27-netfix/README.md) |
 | **`shell`** | `checkdns` and a set of network aliases and functions for zsh (`myip`, `localip`, `ports`, `scan*`, `routes`, `netinfo`, `port_check`, `resolve`, …). |
@@ -424,6 +427,15 @@ sudo warp-killswitch up      # only once you are actually online
 internet works and the probe is being redirected, WARP is left off and a
 notification tells you to log in.
 
+**Under the strict failure policy a portal cannot be reached at all** — that is
+the policy working: nothing leaves the Mac outside the tunnel, and the portal's
+login page is outside it. Switch to the open policy for the login, then back:
+
+```sh
+sudo warp-killswitch policy open     # ... Tear Down, log in, Rebuild ...
+sudo warp-killswitch policy strict
+```
+
 ---
 
 ## How it compares
@@ -467,7 +479,8 @@ points at the old layout.
 ./install.sh --only warp,killswitch       # just these
 ./install.sh --skip probesource,firefox   # all but these
 ./install.sh --no-deps                    # don't install dependencies
-./uninstall.sh                            # reverse it
+./uninstall.sh                            # remove Panoptes itself (conservative)
+./uninstall.sh --full                     # ...then restore macOS's own configuration, one prompt per item
 ```
 
 Run it as your normal user: it asks for sudo once and keeps it alive; Homebrew
@@ -490,7 +503,7 @@ The `deps` component installs whatever is missing:
 
 - **Package manager:** Homebrew on Apple Silicon (official installer, non-interactive); MacPorts on Intel (signed release for the running macOS). Either brings the Xcode Command Line Tools.
 - **Tools:** `bash` (netwatch, nettop, netcheck and probesource need bash ≥ 4; the menu and the kill-switch run on the stock bash 3.2), `nmap`, `arp-scan`, `watch`, and a speed test — `speedtest-go` on Homebrew (Homebrew deprecated `speedtest-cli`), `speedtest-cli` on MacPorts (no `speedtest-go` port)
-- **Apps:** Cloudflare WARP, xbar, ProtonVPN — Homebrew casks, or vendor downloads checked against the vendor's Team ID; skipped if the app is already in `/Applications` or does not support the running macOS
+- **Apps:** Cloudflare WARP, xbar, ProtonVPN — Homebrew casks, or vendor downloads; skipped if the app does not support the running macOS. **Whichever way an app arrives — already installed, from a cask, or downloaded — the same check runs on it**: its signature must be intact and chain to Apple's Developer ID anchor with the vendor's Team ID (a code-requirement check, not a read of the claimed Team ID). An installed app that fails is reported and the installer finishes with an error instead of accepting it
 - **Objective-See apps** (installed by the `objective-see` component, not `deps`): LuLu, KnockKnock, BlockBlock, in the same way. Leave them out with `--skip objective-see`
 - **probesource probe toolset:** GNU userland (`grep`, `gnu-sed`, `coreutils`, `gawk`), `dialog`, `wireshark`, `p0f`, `mtr`, `masscan`, `sslscan`, `ike-scan`, `samba`, `pipx` + `enum4linux-ng`, and `onesixtyone` / `nbtscan` built from source
 
@@ -502,7 +515,7 @@ resolver, not software. Only WARP and ProtonVPN run local daemons.
 | Path | From |
 |---|---|
 | `/Library/PrivilegedHelperTools/warp-killswitch` (root helper; `/usr/local/bin/warp-killswitch` is a convenience link that sudoers and launchd never reference) | killswitch |
-| `/Library/LaunchDaemons/local.warp-killswitch.{watchdog,do-down,do-up,do-heal}.plist` | killswitch |
+| `/Library/LaunchDaemons/local.warp-killswitch.{watchdog,policy,do-down,do-up,do-heal}.plist` (+ `.sleepwatcher` only if a root-only `sleepwatcher` binary exists — never a Homebrew one) | killswitch |
 | `/etc/sudoers.d/warp-killswitch`, `panoptes-dns`, `panoptes-netcheck` | killswitch, sudoers |
 | `~/Library/Application Support/xbar/plugins/security-toggle.5s.sh` (+ reference copy in `~/Documents/SwiftBar/`) | killswitch, from `components/menubar/` |
 | `~/Library/LaunchAgents/com.netwatch.plist`, `com.netwatch.arpcache.plist` | netwatch, netfix |
@@ -511,7 +524,7 @@ resolver, not software. Only WARP and ProtonVPN run local daemons.
 | `/Applications/{LuLu,KnockKnock}.app`, `/Library/Objective-See/BlockBlock/` + its daemon `com.objective-see.blockblock`, LuLu's network extension | objective-see |
 | `~/.config/panoptes/AdGuard-DoH.mobileconfig`, `chrome-doh-policy.mobileconfig` (rendered from the templates with your login name and DoH target) | profiles |
 | `~/.config/panoptes/dns.conf` — optional per-machine overrides, read by the installer and the menu. `FALLBACK2=1.1.1.1` swaps the second fallback for Cloudflare's unfiltered resolver (the default is the malware-blocking `1.1.1.2`); `DOH_URL=https://d.adguard-dns.com/dns-query/<device-id>` plus `DOH_BOOTSTRAP=94.140.14.49` point the Chromium policy and Firefox at an AdGuard DNS account resolver instead of the public one. The DNS sudoers rule is rendered from these values, so after editing run `./install.sh --only sudoers` | you |
-| State / logs: `/var/db/warp-killswitch/`, `/var/log/warp-*.log`, `~/.local/share/{netwatch,probesource}/`, `~/.local/state/panoptes/` | |
+| State / logs: `/var/db/warp-killswitch/` (incl. `policy` and the strict-mode allow-list `strict-allow`), `/var/log/warp-*.log`, `~/.local/share/{netwatch,probesource}/`, `~/.local/state/panoptes/` | |
 
 ---
 
@@ -641,7 +654,9 @@ verifies its result and tells you what it found.
   machine it installs to, because a wrong path behind `2>/dev/null` is an
   invisible no-op. Treat a red line there as a bug.
 - **The NOPASSWD sudoers rules cover Apple binaries only** (`networksetup
-  -setdnsservers`, `killall -HUP mDNSResponder`, `profiles show`) plus the
+  -setdnsservers`, `killall -HUP mDNSResponder`, and netcheck's read-only
+  `profiles show -type configuration -output stdout-xml`, `bputil -d -v <boot volume group>`,
+  `fdesetup has{personal,institutional}recoverykey`) plus the
   root-owned `warp-killswitch` helper, and every rule is **pinned to the exact
   argument lists the menu uses** — the two DNS server lists on the two managed
   services, and seven named helper commands. No wildcards: nothing running as
@@ -649,7 +664,11 @@ verifies its result and tells you what it found.
   password. Anything root runs without a password must sit in a directory chain
   only root can write — otherwise a user can swap the file — so the helper lives
   in Apple's root-only `/Library/PrivilegedHelperTools` and `/usr/local/bin`
-  only holds a link. `arp-scan` is excluded on Homebrew: its prefix is
+  only holds a link. The same rule covers **every program the helper itself
+  runs**: it never resolves anything through `/usr/local/bin` (user-owned on many
+  Macs), runs `warp-cli` only from inside the WARP app bundle after checking its
+  directory chain and Cloudflare's Developer ID signature, and runs the optional
+  `sleepwatcher` hook only if that binary's whole chain is root-only. `arp-scan` is excluded on Homebrew: its prefix is
   user-writable, and with free arguments it can write files as root (`-W`). With
   MacPorts' root-owned prefix the installer adds a rule pinned to the exact
   invocations `netcheck` and `nettop` use; anything else still prompts. The
@@ -661,9 +680,15 @@ verifies its result and tells you what it found.
   LuLu alert. These are command-line tools, so *allow installed applications*
   doesn't cover them. Allow each one once. LuLu's rules match the binary, so a
   `brew upgrade` that replaces it can ask again. `uninstall.sh` leaves LuLu,
-  KnockKnock and BlockBlock in place. LuLu's network extension and BlockBlock's
-  daemon outlive a dragged-out app, so remove those two with their own
-  uninstallers.
+  KnockKnock and BlockBlock in place (`--full` offers to bin KnockKnock). LuLu's
+  network extension and BlockBlock's daemon outlive a dragged-out app, so remove
+  those two with their own uninstallers.
+- **Removing Panoptes is not restoring macOS.** Plain `./uninstall.sh` removes
+  the suite and deliberately keeps DNS settings, the firewall, WARP, profiles,
+  Firefox `user.js`, the Objective-See tools and logs — undoing network security
+  settings automatically could leave you exposed or cut off. `./uninstall.sh
+  --full` then walks through each of those with its own prompt (default: keep),
+  saying what changes and what you lose.
 - **`probesource`'s active and aggressive tactics send packets to the target.**
   Use them only on hosts and networks you own or are authorised to test.
 - **Lint is clean and enforced.** CI fails on any `shellcheck` warning across
@@ -678,7 +703,8 @@ verifies its result and tells you what it found.
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — how people are expected to treat each other here
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the pieces fit together
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — WARP updates, ECH, ProtonVPN and Accessibility, the macOS 27 ARP blank, crash loops
-- [components/warp-killswitch/README.md](components/warp-killswitch/README.md) — the kill-switch, its test results and lessons
+- [components/warp-killswitch/README.md](components/warp-killswitch/README.md) — the kill-switch, its failure policy, test results and lessons
+- [docs/TESTING.md](docs/TESTING.md) — the kill-switch fault-injection regression matrix (T2 Intel / M1 / M2): what is proven, what is not yet
 - [components/probesource/README.md](components/probesource/README.md) · [components/macos27-netfix/README.md](components/macos27-netfix/README.md)
 - [CHANGELOG.md](CHANGELOG.md)
 

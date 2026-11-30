@@ -17,7 +17,7 @@
                                                                                    Chromium, Firefox)
 
   Application Firewall (stealth + logging) ──► unified log ──► netwatch (LaunchAgent)
-                                                                 ├─ port-scan alerts
+                                                                 ├─ probe-burst / port-scan alerts (distinct ports)
                                                                  ├─ gateway identity: ssid|gw|mac|ll|bssid
                                                                  └─ events.log ──► nettop, netcheck, probesource
 
@@ -30,8 +30,10 @@
 
 Only three things run as root: the kill-switch helper
 (`/Library/PrivilegedHelperTools/warp-killswitch`, via its watchdog and
-re-dispatch LaunchDaemons), the Apple binaries named in the two sudoers rules
-(`networksetup -setdnsservers`, `killall -HUP mDNSResponder`, `profiles show`),
+re-dispatch LaunchDaemons — plus the in-bundle `warp-cli` it runs once that is
+signature- and path-checked), the Apple binaries named in the two sudoers rules
+(`networksetup -setdnsservers`, `killall -HUP mDNSResponder`, and netcheck's
+read-only `profiles show`, `bputil -d -v <boot volume group>`, `fdesetup has*recoverykey`),
 and — only on MacPorts, where the binary is root-owned — `arp-scan` with fixed
 arguments. Everything else (netwatch, nettop, netcheck, probesource, the menu
 plugin, the ARP-cache agent) runs as you.
@@ -75,7 +77,11 @@ checked; [SECURITY.md](../SECURITY.md) is the standing statement of them.
 ## Gateway-identity detection (netwatch)
 
 The fingerprint is `ssid|gw|mac|ll|bssid`. A change of SSID or gateway IP
-re-baselines silently (you moved networks). A change of the gateway's MAC or
+re-baselines (you moved networks) with one informational *New Network Identity*
+notice that says what was recorded and whether the BSSID was available — macOS
+redacts it without Location access, and without it a look-alike AP relaying to
+the same gateway is invisible. This is a gateway-change heuristic, not evil-twin
+detection. A change of the gateway's MAC or
 IPv6 link-local *on the same network* alerts. A BSSID change alone is logged
 as `ROAM` and never alerts — routers band-steer between their own radios
 several times a day. MACs are canonicalised (`arp` prints `0`, EUI-64 decoding

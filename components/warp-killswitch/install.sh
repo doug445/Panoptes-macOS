@@ -20,10 +20,16 @@
 #   /Library/LaunchDaemons/local.warp-killswitch.do-{down,up,heal}.plist
 #                                                       on-demand, launchd-rooted re-dispatch
 #                                                       targets (macOS 27 enumeration blank)
+#   /Library/LaunchDaemons/local.warp-killswitch.policy.plist
+#                                                       boot-time `enforce`: re-applies the strict
+#                                                       fail-closed block after a reboot (no-op in
+#                                                       the default open policy)
 #   /Library/LaunchDaemons/local.warp-killswitch.sleepwatcher.plist
 #                                                       clean disconnect before sleep, reconnect
 #                                                       after wake. OPTIONAL legacy path: only wired up
-#                                                       if sleepwatcher already exists. Not required —
+#                                                       if a sleepwatcher exists whose binary and every
+#                                                       directory above it are root-only (MacPorts).
+#                                                       A Homebrew one never qualifies. Not required —
 #                                                       the watchdog detects wake natively.
 #   ~/Library/Application Support/xbar/plugins/security-toggle.5s.sh
 #   ~/Documents/SwiftBar/security-toggle.5s.sh          the menu (copied from components/menubar/)
@@ -73,11 +79,16 @@
 #
 # USAGE
 #   sudo bash ./install.sh [--user NAME] [--no-menu] [--no-watchdog] [--no-sleep-hook]
+#                          [--policy open|strict]
 #   sudo bash ./install.sh --uninstall
+#   --policy sets the failure policy (default: keep the current one; a new install is
+#   `open`). open = fail-open recovery, strict = fail-closed privacy. See README.md.
 #   Always invoke via `bash` (copies on exFAT media have no exec bit).
 set -u
 export LC_ALL=C
-export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+# System directories only: this runs as root, and /usr/local/bin is user-writable on
+# many Macs — a planted `dirname` or `id` there would run as root during the install.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 # Interactive rc files shadow commands (cat->bat, cp/mv/rm -i, ls->eza, grep
 # options...). Absolute paths for everything shadowed, no exceptions.
@@ -132,6 +143,8 @@ WARP_PLIST=/Library/LaunchDaemons/com.cloudflare.1dot1dot1dot1.macos.warp.daemon
 STATE_DIR=/var/db/warp-killswitch
 WATCHDOG_PLIST=/Library/LaunchDaemons/local.warp-killswitch.watchdog.plist
 SLEEP_PLIST=/Library/LaunchDaemons/local.warp-killswitch.sleepwatcher.plist
+POLICY_PLIST=/Library/LaunchDaemons/local.warp-killswitch.policy.plist
+WARP_APP_CLI="/Applications/Cloudflare WARP.app/Contents/Resources/warp-cli"
 PLUGIN_MARK='# security-toggle v3 (warp-killswitch)'
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo/root."
@@ -139,10 +152,12 @@ PLUGIN_MARK='# security-toggle v3 (warp-killswitch)'
 # ---- args -------------------------------------------------------------------
 TARGET_USER="${SUDO_USER:-}"
 [ -n "$TARGET_USER" ] || TARGET_USER="$(/usr/bin/stat -f%Su /dev/console 2>/dev/null)"
-UNINSTALL=0; DO_MENU=1; DO_WATCHDOG=1; DO_SLEEP=1
+UNINSTALL=0; DO_MENU=1; DO_WATCHDOG=1; DO_SLEEP=1; POLICY=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --user)          TARGET_USER="${2:-}"; shift ;;
+        --policy)        POLICY="${2:-}"; shift
+                         case "$POLICY" in open|strict) ;; *) die "--policy takes open or strict" ;; esac ;;
         --uninstall)     UNINSTALL=1 ;;
         --no-menu)       DO_MENU=0 ;;
         --no-watchdog)   DO_WATCHDOG=0 ;;
@@ -165,21 +180,52 @@ PLUGIN_SRC="$SELF_DIR/../menubar/security-toggle.5s.sh"
 PLUGIN_ACTIVE="$USER_HOME/Library/Application Support/xbar/plugins/security-toggle.5s.sh"
 PLUGIN_SOURCE="$USER_HOME/Documents/SwiftBar/security-toggle.5s.sh"
 
-SLEEPWATCHER=""
-for c in /opt/homebrew/sbin/sleepwatcher /usr/local/sbin/sleepwatcher /opt/local/sbin/sleepwatcher /opt/homebrew/bin/sleepwatcher /usr/local/bin/sleepwatcher /opt/local/bin/sleepwatcher; do
-    [ -x "$c" ] && { SLEEPWATCHER="$c"; break; }
+# The sleepwatcher LaunchDaemon runs as root, so only a binary that passes root_only_chain
+# (a real file, root-owned, and nothing up to / writable by anyone else) is eligible. A
+# Homebrew one never is: /opt/homebrew (Apple silicon) and /usr/local (Intel) belong to
+# the user, who could replace it and be root at the next start. The helper re-checks this
+# every time the daemon starts, so a later chown cannot turn it into a root backdoor.
+SLEEPWATCHER=""; SLEEPWATCHER_UNSAFE=""
+for c in /opt/local/sbin/sleepwatcher /usr/local/sbin/sleepwatcher /opt/homebrew/sbin/sleepwatcher /opt/local/bin/sleepwatcher /usr/local/bin/sleepwatcher /opt/homebrew/bin/sleepwatcher; do
+    [ -e "$c" ] || [ -L "$c" ] || continue
+    if root_only_chain "$c"; then SLEEPWATCHER="$c"; break; fi
+    SLEEPWATCHER_UNSAFE="$SLEEPWATCHER_UNSAFE $c"
 done
 
 # ---- uninstall --------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
     ylw "Uninstalling warp-killswitch (rebuilding WARP first if killed)..."
+    # Lift the strict block FIRST — with the helper gone nothing could remove it, and the
+    # Mac would stay offline outside a tunnel. In this order: stop everything that can
+    # re-apply it (watchdog, boot job), ask the helper, then lift it directly whatever the
+    # helper said (it can fail: its lock may be held by a heal for up to 60 s).
+    # Every helper job — watchdog, boot job, re-dispatch targets, sleep hook — is stopped first.
+    for p in "$WATCHDOG_PLIST" "$POLICY_PLIST" "$SLEEP_PLIST" /Library/LaunchDaemons/local.warp-killswitch.do-*.plist; do
+        [ -f "$p" ] && /bin/launchctl bootout system "$p" >/dev/null 2>&1
+    done
+    if [ -x "$HELPER" ]; then
+        if "$HELPER" policy open >/dev/null 2>&1; then grn "failure policy reset to open (strict block removed)"
+        else red "helper could not reset the policy — lifting the strict block directly"; fi
+    fi
+    # ...and lifted directly regardless, holding the helper's own kernel lock (waiting up to
+    # 90 s for an in-flight heal started by hand), so nothing can re-load it in between.
+    /usr/bin/lockf -k -t 90 /var/run/warp-killswitch.lock /bin/sh -c '
+        printf "open\n" > "$1/policy"
+        /sbin/pfctl -q -a com.apple/010.panoptes.warp-strict -F all
+        { read -r tb tok < "$1/pf-token"; } 2>/dev/null
+        if [ -n "${tb:-}" ] && [ "$tb" = "$(/usr/sbin/sysctl -n kern.bootsessionuuid)" ]; then
+            case "${tok:-}" in ""|*[!0-9]*) ;; *) /sbin/pfctl -q -X "$tok" ;; esac
+        fi
+        /bin/rm -f "$1/pf-token"' sh "$STATE_DIR" >/dev/null 2>&1 \
+        || red "could not take the helper lock within 90 s — check: sudo pfctl -a com.apple/010.panoptes.warp-strict -sr"
     if [ -x "$HELPER" ] && [ "$("$HELPER" state 2>/dev/null)" = killed ]; then "$HELPER" up || true; fi
-    for p in "$WATCHDOG_PLIST" "$SLEEP_PLIST" /Library/LaunchDaemons/local.warp-killswitch.do-*.plist; do
+    for p in "$WATCHDOG_PLIST" "$SLEEP_PLIST" "$POLICY_PLIST" /Library/LaunchDaemons/local.warp-killswitch.do-*.plist; do
         [ -f "$p" ] || continue
         /bin/launchctl bootout system "$p" >/dev/null 2>&1
         $RM -f "$p"
     done
     $RM -f "$HELPER_LINK" "$HELPER" "$SUDOERS"
+    $RM -rf "$HELPER.d" /var/run/warp-killswitch.lock /var/run/warp-killswitch.lock.d* "$STATE_DIR/lock.d"   # verified warp-cli copy; the mutex (and pre-release forms)
     BACKUP_DIR="$USER_HOME/Documents/SwiftBar/backups"
     for tag in active source; do
         [ "$tag" = active ] && p="$PLUGIN_ACTIVE" || p="$PLUGIN_SOURCE"
@@ -187,7 +233,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
             if [ -f "$b" ]; then as_user $CP -f "$b" "$p"; as_user /bin/chmod +x "$p"; as_user $RM -f "$p.pre-killswitch.bak"; grn "restored $p from $b"; break; fi
         done
     done
-    grn "Removed helper, sudoers, watchdog and sleep LaunchDaemons."
+    grn "Removed helper, sudoers, watchdog, policy and sleep LaunchDaemons."
     ylw "State/log left in $STATE_DIR and /var/log/warp-killswitch.log."
     ylw "Reload the menu: open -g 'xbar://app/refreshAllPlugins'"
     exit 0
@@ -197,7 +243,7 @@ fi
 warn=0
 need() { command -v "$1" >/dev/null 2>&1 || { ylw "  missing: $1  ($2)"; warn=1; }; }
 ylw "Preflight:"
-need warp-cli      "cloudflare-warp"
+[ -x "$WARP_APP_CLI" ] || { ylw "  missing: $WARP_APP_CLI (cloudflare-warp)"; warn=1; }
 need launchctl     "launchd"
 need pfctl         "pf firewall"
 need networksetup  "macOS network config"
@@ -209,7 +255,12 @@ if [ "$DO_MENU" -eq 1 ] && [ ! -f "$PLUGIN_ACTIVE" ]; then ylw "  xbar plugin no
 if [ "$DO_MENU" -eq 1 ] && [ ! -f "$PLUGIN_SRC" ]; then die "menu plugin source not found at $PLUGIN_SRC — run this from the suite checkout, or pass --no-menu"; fi
 [ -f "$HELPER_SRC" ] || die "helper source not found at $HELPER_SRC — run this from the suite checkout"
 if [ "$DO_SLEEP" -eq 1 ] && [ -z "$SLEEPWATCHER" ]; then
-    ylw "  sleepwatcher not present — not needed: the watchdog detects wake natively (wall-clock gap)."
+    if [ -n "$SLEEPWATCHER_UNSAFE" ]; then
+        ylw "  sleepwatcher found at$SLEEPWATCHER_UNSAFE, but it (or a directory above it) is writable by"
+        ylw "    a non-root user — it will NOT be run as root. Not needed: the watchdog detects wake natively."
+    else
+        ylw "  sleepwatcher not present — not needed: the watchdog detects wake natively (wall-clock gap)."
+    fi
 fi
 if [ "$warn" -eq 0 ]; then grn "  all good"; else ylw "  (warnings above — continuing; helper degrades gracefully)"; fi
 
@@ -217,6 +268,8 @@ if [ "$warn" -eq 0 ]; then grn "  all good"; else ylw "  (warnings above — con
 /usr/bin/install -d -m 0755 -o root -g wheel /Library/PrivilegedHelperTools
 root_only_chain /Library/PrivilegedHelperTools || die "/Library/PrivilegedHelperTools is not root-only — refusing to install a NOPASSWD root helper there."
 /usr/bin/install -d -m 0755 -o root -g wheel "$STATE_DIR"
+# Before 4.3 the mutex lived in the state dir, where it survived reboots; it is in /var/run now.
+$RM -rf "$STATE_DIR/lock.d"
 # The helper is its own file (components/warp-killswitch/warp-killswitch) so it can be read,
 # linted and reviewed on its own; it is installed verbatim, root-owned, 0755.
 /bin/bash -n "$HELPER_SRC" || die "helper source failed syntax check."
@@ -305,7 +358,54 @@ EOF
 done
 grn "installed local.warp-killswitch.do-{down,up,heal} (launchd re-dispatch targets)"
 
+# ---- 3c. failure policy + boot-time enforcement ------------------------------
+# The policy file survives reinstalls; --policy changes it. The boot daemon runs
+# `enforce` once at every boot: strict -> load the block before anything else needs the
+# network; open -> make sure no stale block is left. Not KeepAlive: the block lives in the
+# kernel, not in a process, and the watchdog re-asserts it every 10 s.
+[ -f "$STATE_DIR/policy" ] || { printf 'open\n' > "$STATE_DIR/policy"; /bin/chmod 0644 "$STATE_DIR/policy"; }
+if [ ! -f "$STATE_DIR/strict-allow" ]; then
+    $CAT > "$STATE_DIR/strict-allow" <<'ALLOW'
+# warp-killswitch strict policy: extra destinations allowed OUTSIDE the tunnel.
+# One IPv4/IPv6 address or CIDR per line; everything else is ignored. All ports.
+# The WARP edge, its API and its bootstrap DoH resolvers are built in — this is for
+# your own exceptions. Examples (uncomment to allow your LAN, a printer, a NAS):
+#   192.168.1.0/24
+#   fd00::/8
+# Apply after editing:  sudo warp-killswitch enforce
+ALLOW
+    /bin/chmod 0644 "$STATE_DIR/strict-allow"
+fi
+/bin/launchctl bootout system "$POLICY_PLIST" >/dev/null 2>&1
+$CAT > "$POLICY_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>local.warp-killswitch.policy</string>
+    <key>ProgramArguments</key><array><string>$HELPER</string><string>enforce</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><false/>
+    <key>StandardOutPath</key><string>/var/log/warp-killswitch-dispatch.log</string>
+    <key>StandardErrorPath</key><string>/var/log/warp-killswitch-dispatch.log</string>
+</dict>
+</plist>
+EOF
+"$CHOWN" root:wheel "$POLICY_PLIST"; /bin/chmod 0644 "$POLICY_PLIST"
+/usr/bin/plutil -lint "$POLICY_PLIST" >/dev/null || die "policy plist invalid"
+/bin/launchctl bootstrap system "$POLICY_PLIST" >/dev/null 2>&1 || ylw "  could not bootstrap $(basename "$POLICY_PLIST")"
+if [ -n "$POLICY" ]; then
+    "$HELPER" policy "$POLICY" || red "  policy $POLICY: could not verify enforcement — see /var/log/warp-killswitch.log"
+fi
+case "$("$HELPER" policy 2>/dev/null | /usr/bin/head -1)" in
+    "policy: strict") ylw "failure policy: STRICT (fail-closed) — traffic outside the tunnel is blocked whenever WARP is down" ;;
+    *)                grn "failure policy: open (fail-open recovery) — the default; --policy strict for fail-closed" ;;
+esac
+
 # ---- 4. sleep/wake hook (sleepwatcher) --------------------------------------
+# ProgramArguments is the HELPER, not sleepwatcher: `warp-killswitch sleepwatcher` re-runs
+# the root-only check on every start and only then execs the binary. KeepAlive restarts it
+# on failure only, so a refusal (clean exit) does not loop.
 if [ "$DO_SLEEP" -eq 1 ] && [ -n "$SLEEPWATCHER" ]; then
     /bin/launchctl bootout system "$SLEEP_PLIST" >/dev/null 2>&1
     $CAT > "$SLEEP_PLIST" <<EOF
@@ -314,26 +414,24 @@ if [ "$DO_SLEEP" -eq 1 ] && [ -n "$SLEEPWATCHER" ]; then
 <plist version="1.0">
 <dict>
     <key>Label</key><string>local.warp-killswitch.sleepwatcher</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>$SLEEPWATCHER</string>
-        <string>-V</string>
-        <string>-s</string><string>$HELPER sleep-pre</string>
-        <string>-w</string><string>$HELPER sleep-post</string>
-    </array>
+    <key>ProgramArguments</key><array><string>$HELPER</string><string>sleepwatcher</string></array>
     <key>RunAtLoad</key><true/>
-    <key>KeepAlive</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 </dict>
 </plist>
 EOF
     "$CHOWN" root:wheel "$SLEEP_PLIST"; /bin/chmod 0644 "$SLEEP_PLIST"
     /usr/bin/plutil -lint "$SLEEP_PLIST" >/dev/null || die "sleepwatcher plist invalid"
-    /bin/launchctl bootstrap system "$SLEEP_PLIST" >/dev/null 2>&1 && grn "installed + started local.warp-killswitch.sleepwatcher ($SLEEPWATCHER)" \
+    /bin/launchctl bootstrap system "$SLEEP_PLIST" >/dev/null 2>&1 && grn "installed + started local.warp-killswitch.sleepwatcher ($SLEEPWATCHER, root-only path verified)" \
         || red "sleepwatcher LaunchDaemon failed to bootstrap"
-elif [ "$DO_SLEEP" -eq 1 ]; then
-    ylw "sleepwatcher hook not installed (absent, and not required) — the watchdog handles wake natively."
 else
-    /bin/launchctl bootout system "$SLEEP_PLIST" >/dev/null 2>&1; $RM -f "$SLEEP_PLIST"; ylw "sleep hook skipped (--no-sleep-hook)"
+    # Also removes a pre-4.3 hook that ran a Homebrew (user-writable) sleepwatcher as root.
+    if [ -f "$SLEEP_PLIST" ]; then
+        /bin/launchctl bootout system "$SLEEP_PLIST" >/dev/null 2>&1; $RM -f "$SLEEP_PLIST"
+        ylw "removed the existing sleepwatcher LaunchDaemon (no root-only sleepwatcher binary, or --no-sleep-hook)"
+    fi
+    if [ "$DO_SLEEP" -eq 1 ]; then ylw "sleepwatcher hook not installed (no root-only binary, and not required) — the watchdog handles wake natively."
+    else ylw "sleep hook skipped (--no-sleep-hook)"; fi
 fi
 
 # ---- 5. xbar menu plugin (both copies) --------------------------------------
@@ -376,5 +474,5 @@ echo
 echo
 grn "=== warp-killswitch v3 (macOS) installed for $TARGET_USER ==="
 echo "Menu:  WARP section -> Tear Down / Rebuild / Heal now / Status"
-echo "CLI:   sudo warp-killswitch {down|up|heal|status|verify|state}   (link in /usr/local/bin; asks for your password)"
+echo "CLI:   sudo warp-killswitch {down|up|heal|status|verify|state|policy [open|strict]}   (link in /usr/local/bin; asks for your password)"
 echo "Logs:  /var/log/warp-killswitch.log   /var/log/warp-watchdog.log"

@@ -3,6 +3,15 @@
 # Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
 # SPDX-License-Identifier: MIT
 # netwatch (macOS) — monitor Application Firewall blocks, send native notifications
+#
+# What it is, and is not: a host-level sensor with two heuristics.
+#   * Probe detection sees only what the Application Firewall logs as a "Stealth Mode
+#     connection attempt". It is NOT a network IDS: traffic ALF does not log (anything
+#     allowed, anything to an app that listens, anything another firewall drops first)
+#     is invisible to it. No alert does not mean no scan.
+#   * Gateway identity is a gateway-CHANGE heuristic, not evil-twin detection: it alerts
+#     only when the gateway's MAC or IPv6 link-local changes on the SAME network, and it
+#     can only use the BSSID when macOS reveals it (see get_bssid).
 # Relies on:
 #   - macOS Application Firewall with stealth mode + logging enabled
 #   - Log file at /var/log/appfirewall.log
@@ -13,7 +22,8 @@ set -euo pipefail
 LOG_DIR="${HOME}/.local/share/netwatch"
 LOG_FILE="${LOG_DIR}/events.log"
 POLL_INTERVAL=10
-ALERT_THRESHOLD=5
+ALERT_THRESHOLD=5      # events from one source within ALERT_WINDOW before anything is raised
+SCAN_MIN_PORTS=3       # ...of which at least this many DISTINCT destination ports = "port scan"
 ALERT_WINDOW=60
 SUMMARY_INTERVAL=300
 NOTIFY_EXPIRE=15
@@ -63,6 +73,7 @@ log_event() {
 declare -A ip_counts
 declare -A ip_first_seen
 declare -A ip_alerted
+declare -A ip_ports      # src -> " port port ..." distinct destination ports seen in the window
 last_summary=0
 total_drops=0
 unique_ips=0
@@ -71,6 +82,7 @@ reset_counters() {
     ip_counts=()
     ip_first_seen=()
     ip_alerted=()
+    ip_ports=()
     total_drops=0
     unique_ips=0
 }
@@ -82,7 +94,7 @@ process_drop() {
 
     for ip in "${!ip_first_seen[@]}"; do
         if (( now - ip_first_seen[$ip] > ALERT_WINDOW )); then
-            unset "ip_counts[$ip]" "ip_first_seen[$ip]" "ip_alerted[$ip]"
+            unset "ip_counts[$ip]" "ip_first_seen[$ip]" "ip_alerted[$ip]" "ip_ports[$ip]"
         fi
     done
 
@@ -93,13 +105,26 @@ process_drop() {
     fi
     (( ip_counts[$src_ip]++ )) || true
     (( total_drops++ )) || true
+    [[ " ${ip_ports[$src_ip]:-} " == *" $proto/$dpt "* ]] || ip_ports[$src_ip]="${ip_ports[$src_ip]:-} $proto/$dpt"
 
     log_event "DROP src=$src_ip proto=$proto dpt=$dpt"
 
-    if (( ip_counts[$src_ip] >= ALERT_THRESHOLD )) && [[ -z "${ip_alerted[$src_ip]:-}" ]]; then
-        ip_alerted[$src_ip]=1
-        notify critical "Port Scan Detected" "Source: $src_ip — ${ip_counts[$src_ip]} probes in ${ALERT_WINDOW}s (${proto}/${dpt})"
-        log_event "ALERT port_scan src=$src_ip count=${ip_counts[$src_ip]}"
+    # Five blocked attempts at ONE port is a retrying client or a probe burst, not a scan.
+    # Only many distinct destination ports from one source are called a port scan; the
+    # alert can be raised once as a burst and upgraded to a scan if more ports follow.
+    local nports state
+    local -a _p
+    read -r -a _p <<< "${ip_ports[$src_ip]}"; nports=${#_p[@]}
+    (( ip_counts[$src_ip] >= ALERT_THRESHOLD )) || return 0
+    if (( nports >= SCAN_MIN_PORTS )); then state=scan; else state=burst; fi
+    [[ "${ip_alerted[$src_ip]:-}" == scan || "${ip_alerted[$src_ip]:-}" == "$state" ]] && return 0
+    ip_alerted[$src_ip]=$state
+    if [[ "$state" == scan ]]; then
+        notify critical "Port Scan Detected" "Source: $src_ip — ${ip_counts[$src_ip]} blocked attempts on ${nports} ports in ${ALERT_WINDOW}s (${ip_ports[$src_ip]# })"
+        log_event "ALERT port_scan src=$src_ip count=${ip_counts[$src_ip]} ports=${nports} [${ip_ports[$src_ip]# }]"
+    else
+        notify normal "Probe Burst" "Source: $src_ip — ${ip_counts[$src_ip]} blocked attempts on ${ip_ports[$src_ip]# } in ${ALERT_WINDOW}s (repeated, not a port sweep)"
+        log_event "ALERT probe_burst src=$src_ip count=${ip_counts[$src_ip]} ports=${nports} [${ip_ports[$src_ip]# }]"
     fi
 }
 
@@ -268,6 +293,23 @@ get_current_ssid() {
 # only false positives: moving between networks changed the MAC legitimately.
 # So baseline the whole identity and alert only on an L2 change *within* one
 # network.
+# Informational notice for a newly recorded network identity: what the baseline holds, and
+# whether the BSSID was actually available (macOS redacts it without Location access or
+# `sudo ipconfig setverbose 1`). Without it, a look-alike AP that relays to the same
+# gateway is invisible to this check.
+identity_notice() {
+    local ssid="$1" gw_ip="$2" mac="$3" ll="$4" bssid="$5" desc=""
+    [[ -n "$mac" ]] && desc="gateway MAC" || desc="gateway MAC unknown"
+    [[ -n "$ll" ]] && desc="$desc, IPv6 link-local" || desc="$desc, no IPv6 link-local"
+    if [[ -n "$bssid" ]]; then
+        desc="$desc, BSSID $bssid"
+    else
+        desc="$desc, BSSID UNAVAILABLE (redacted by macOS — evil-twin coverage reduced)"
+        log_event "WARN BSSID unavailable on ${ssid:-$gw_ip} — grant Location access or run: sudo ipconfig setverbose 1"
+    fi
+    notify normal "New Network Identity" "${ssid:-$gw_ip} via $gw_ip — recorded: $desc."
+}
+
 check_gateway_identity() {
     local ssid gw_ip gw_ll gw_mac bssid net fp stored
     local old_mac="" old_ll="" old_bssid=""
@@ -281,10 +323,19 @@ check_gateway_identity() {
     gw_mac=$(norm_mac "$gw_mac")
     bssid=$(norm_mac "$(get_bssid)")
 
-    # Nothing to compare on: no L2 identity available at all.
-    [[ -z "$gw_ll" && -z "$gw_mac" && -z "$bssid" ]] && return 0
-
     net="ssid=${ssid}|gw=${gw_ip}"
+
+    # Nothing to compare on: no L2 identity available at all. Say so once per network —
+    # silence here would read as "checked, nothing wrong".
+    if [[ -z "$gw_ll" && -z "$gw_mac" && -z "$bssid" ]]; then
+        if [[ "$(cat "$LOG_DIR/identity_unavailable" 2>/dev/null || true)" != "$net" ]]; then
+            printf '%s\n' "$net" > "$LOG_DIR/identity_unavailable"
+            log_event "WARN no gateway identity available on ${ssid:-$gw_ip} (no MAC, link-local or BSSID) — gateway-change detection OFF here"
+            notify normal "Gateway check unavailable" "On ${ssid:-$gw_ip}: no gateway MAC, IPv6 link-local or BSSID could be read, so gateway changes cannot be detected on this network."
+        fi
+        return 0
+    fi
+    rm -f "$LOG_DIR/identity_unavailable"
     stored=$(cat "$LOG_DIR/net_identity" 2>/dev/null || true)
     if [[ -n "$stored" ]]; then
         old_mac="${stored##*|mac=}"; old_mac="${old_mac%%|*}"
@@ -311,15 +362,19 @@ check_gateway_identity() {
     if [[ -z "$stored" ]]; then
         echo "$fp" > "$LOG_DIR/net_identity"
         log_event "IDENTITY baseline $fp"
+        identity_notice "$ssid" "$gw_ip" "$gw_mac" "$gw_ll" "$bssid"
         return 0
     fi
 
     [[ "$fp" == "$stored" ]] && return 0
 
-    # Different network (SSID or gateway IP moved) — re-baseline, don't alert.
+    # Different network (SSID or gateway IP moved) — re-baseline. Not an alarm (moving
+    # between networks changes all of this legitimately), but not silent either: say what
+    # was recorded and which parts of the check are unavailable here.
     if [[ "$net" != "${stored%%|mac=*}" ]]; then
         echo "$fp" > "$LOG_DIR/net_identity"
         log_event "IDENTITY rebaselined (network changed) $fp"
+        identity_notice "$ssid" "$gw_ip" "$gw_mac" "$gw_ll" "$bssid"
         return 0
     fi
 
@@ -364,9 +419,10 @@ check_new_network() {
 
     if [[ "$current_ssid" != "$stored_ssid" ]] && [[ -n "$current_ssid" ]]; then
         printf '%s\n' "$current_ssid" > "$LOG_DIR/current_ssid"   # printf: an SSID of "-n" or "-e" is still a name
-        rm -f "$LOG_DIR/net_identity"
+        # No notification and no identity reset here: the SSID is part of the identity key,
+        # so check_gateway_identity re-baselines and sends ONE "New Network Identity" notice
+        # (with what it could and could not record) instead of two overlapping ones.
         log_event "NETWORK changed to '$current_ssid'"
-        notify normal "Network Changed" "Connected to: $current_ssid. Monitoring started."
     fi
 }
 
@@ -387,7 +443,7 @@ is_noise() {
 }
 
 log_event "NetWatch started (pid=$$, macOS)"
-notify normal "NetWatch Active" "Monitoring for network probes and attacks."
+notify normal "NetWatch Active" "Watching firewall-logged probes and gateway changes (a host sensor, not a network IDS)."
 check_new_network
 check_gateway_identity
 

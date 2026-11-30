@@ -1,6 +1,6 @@
 #!/bin/bash
 # <xbar.title>Security Toggle</xbar.title>
-# <xbar.version>3.3</xbar.version>
+# <xbar.version>3.4</xbar.version>
 # <xbar.author>William MacKinnon</xbar.author>
 # <xbar.desc>WARP, AdGuard DNS and ProtonVPN toggles + WARP kill-switch / heal / status</xbar.desc>
 # <xbar.abouturl>https://github.com/doug445/Panoptes-macOS</xbar.abouturl>
@@ -49,6 +49,7 @@ WARP_CLI="/usr/local/bin/warp-cli"
 # exact path with the exact argument lists used below; /usr/local/bin only holds a link.
 KILLSWITCH="/Library/PrivilegedHelperTools/warp-killswitch"
 KILL_MARKER="/var/db/warp-killswitch/killed"
+POLICY_FILE="/var/db/warp-killswitch/policy"           # open (fail-open) | strict (fail-closed)
 STATE_DIR="$HOME/.local/state/panoptes"
 PARK_MARKER="$STATE_DIR/warp-parked-for-protonvpn"   # WARP was parked BY the menu for ProtonVPN
 AX_MARKER="$STATE_DIR/accessibility-missing"          # last ProtonVPN click failed for lack of Accessibility
@@ -162,6 +163,7 @@ proton_status() {
     echo "disconnected"                        # no service registered = app not running = not connected
   fi
 }
+policy_status() { [[ "$(/bin/cat "$POLICY_FILE" 2>/dev/null)" == "strict" ]] && echo "strict" || echo "open"; }
 watchdog_status() {
   /usr/bin/pgrep -f 'warp-killswitch watchdog' >/dev/null 2>&1 && echo "on" || echo "off"
 }
@@ -207,6 +209,12 @@ case "${1:-}" in
     /usr/bin/osascript -e 'on run argv' -e 'display dialog (item 1 of argv) with title "WARP status" buttons {"OK"} default button 1' -e 'end run' -- "$out" >/dev/null 2>&1
     exit 0 ;;
   proton_on)
+    if [[ "$(policy_status)" == "strict" ]]; then
+      # The strict block only lets out tunnels WARP builds; ProtonVPN's own servers would be
+      # unreachable and the Mac would simply go dark. Say so instead.
+      note "ProtonVPN blocked by strict policy" "Strict (fail-closed) only allows the WARP tunnel. Run: sudo warp-killswitch policy open — or add ProtonVPN's servers to /var/db/warp-killswitch/strict-allow."
+      refresh_menu; exit 0
+    fi
     if [[ "$(killed_status)" == "no" ]]; then
       # Park the whole WARP stack, not just the tunnel: a merely-disconnected
       # daemon wedges when ProtonVPN's extension takes over, and blackholes the Mac.
@@ -248,7 +256,7 @@ case "${1:-}" in
 esac
 
 # ── Gather state ──────────────────────────────────────────────────────────
-W=$(warp_status); D=$(adguard_status); P=$(proton_status); K=$(killed_status); PK=$(parked_status); WD=$(watchdog_status)
+W=$(warp_status); D=$(adguard_status); P=$(proton_status); K=$(killed_status); PK=$(parked_status); WD=$(watchdog_status); PO=$(policy_status)
 SELF="bash='$0' terminal=false"
 
 # ── Menu bar title ────────────────────────────────────────────────────────
@@ -269,7 +277,8 @@ if [[ "$K" == "yes" && "$P" != "connected" ]]; then
     echo "🟢 Rebuild WARP now | $SELF param1=killswitch_up refresh=true color=green"
   else
     echo "💀 WARP KILLED — stack torn down | color=red size=13"
-    echo "DHCP DNS · captive-portal ready | color=gray"
+    if [[ "$PO" == "strict" ]]; then echo "🔒 Strict policy: all traffic outside a tunnel is BLOCKED | color=orange"
+    else echo "DHCP DNS · captive-portal ready | color=gray"; fi
     echo "🟢 Rebuild WARP + AdGuard DNS | $SELF param1=killswitch_up refresh=true color=green"
   fi
   echo "---"
@@ -292,13 +301,16 @@ else
     echo "⭕ Disconnected | color=red"
     echo "▶️ Connect | $SELF param1=warp_on refresh=true"
   fi
-  echo "🔴 Last Resort: Tear Down (reset internet) | $SELF param1=killswitch_down refresh=true color=red"
+  if [[ "$PO" == "strict" ]]; then echo "🔴 Last Resort: Tear Down (strict: internet stays blocked) | $SELF param1=killswitch_down refresh=true color=red"
+  else echo "🔴 Last Resort: Tear Down (reset internet) | $SELF param1=killswitch_down refresh=true color=red"; fi
 fi
 echo "🩺 Heal now (auto-repair) | $SELF param1=killswitch_heal refresh=true"
 echo "ℹ️ Status | $SELF param1=killswitch_status refresh=false"
 if   [[ "$K" == "yes" ]]; then echo "watchdog: standing by (WARP is down) | color=gray size=11"
 elif [[ "$WD" == "on" ]]; then echo "watchdog: active | color=gray size=11"
 else echo "watchdog: NOT running | color=orange size=11"; fi
+if [[ "$PO" == "strict" ]]; then echo "policy: strict (fail-closed) — no tunnel, no traffic | color=gray size=11"
+else echo "policy: open (fail-open recovery) | color=gray size=11"; fi
 echo "---"
 
 echo "AdGuard DNS | color=white size=13"

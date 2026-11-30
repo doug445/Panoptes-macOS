@@ -1,10 +1,19 @@
 # Panoptes-macOS — https://github.com/doug445/Panoptes-macOS
 # Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
 # SPDX-License-Identifier: MIT
-# Panoptes-macOS — netcheck: read installed configuration profiles.
+# Panoptes-macOS — netcheck: read-only security state that macOS only reveals to root.
+#   profiles show ... -output stdout-xml   installed device profiles, payloads included, to
+#                                          stdout (never -output FILE: that writes as root)
+#   bputil -d -v <boot volume group UUID>  Apple-silicon Startup Security (display only).
+#                                          Appended by install.sh on Apple silicon only, with
+#                                          THIS Mac's booted volume group filled in: with a
+#                                          second OS installed (e.g. the Asahi Linux stub)
+#                                          a bare `bputil -d` stops to ask which one to read.
+#   fdesetup has*recoverykey               whether a FileVault recovery key exists
+# Exact argument lists only; each one only reads.
 # arp-scan is NOT here by default: with free arguments it can write files as root
 # (-W), and in a Homebrew prefix the binary itself is user-replaceable — either is a
 # root escalation, so netcheck/nettop simply prompt for it. install.sh appends a rule
 # only when arp-scan and every directory above it are root-owned (MacPorts), and only
 # for the exact argument lists netcheck and nettop use (interface pinned to en<N>).
-@USER@ ALL=(root) NOPASSWD: /usr/bin/profiles show -type configuration
+@USER@ ALL=(root) NOPASSWD: /usr/bin/profiles show -type configuration -output stdout-xml, /usr/bin/fdesetup haspersonalrecoverykey, /usr/bin/fdesetup hasinstitutionalrecoverykey

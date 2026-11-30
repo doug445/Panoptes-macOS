@@ -25,13 +25,29 @@
 #   purge  Remove leftover WARP artifacts only (no DNS/daemon changes).
 #   status One-screen health readout.   verify  online|offline (exit 0|1).
 #   state  killed|armed.                sleep-pre / sleep-post  (sleepwatcher)
+#   policy [open|strict]
+#          Show or set the failure policy (persists in /var/db/warp-killswitch/policy).
+#          open (default): fail-OPEN recovery — when WARP cannot be repaired it is left
+#            off and plain internet is restored. Availability first.
+#          strict: fail-CLOSED privacy — a pf anchor of our own blocks every outbound
+#            packet that is not inside a tunnel interface (except DHCP, IPv6 neighbour
+#            discovery and the WARP edge itself, so the tunnel can come back). It lives
+#            in the kernel, so it holds while WARP, its daemon or our watchdog is dead,
+#            and a boot-time LaunchDaemon re-applies it after a reboot.
+#   enforce    Apply the configured policy once (the boot LaunchDaemon runs this).
+#   sleepwatcher   Exec sleepwatcher with the sleep hooks — only if its binary and
+#          every directory above it are root-only (the optional legacy LaunchDaemon).
 #
 # Touches ONLY WARP's own artifacts (daemon, pf anchor, utun routes, SC keys)
-# plus the manual DNS on the network services. ProtonVPN / the application
-# firewall are never touched. Every warp-cli call is time-bounded.
+# plus the manual DNS on the network services, and — in strict policy only — its own
+# pf anchor com.apple/010.panoptes.warp-strict. ProtonVPN / the application firewall
+# are never touched. Every warp-cli call is time-bounded.
 set -u
 export LC_ALL=C
-export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+# System directories only. /usr/local/bin is user-owned on any Mac that ever had an
+# Intel Homebrew (and on many Apple-silicon Macs, which create it for other tools);
+# a root process must never resolve a command name there.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 CAT=/bin/cat; MV=/bin/mv; RM=/bin/rm; GREP=/usr/bin/grep
 
 # Some binaries sit in a different directory depending on the macOS release
@@ -44,17 +60,60 @@ NETSTAT=$(_bin /usr/sbin/netstat /usr/bin/netstat)
 
 LABEL="com.cloudflare.1dot1dot1dot1.macos.warp.daemon"
 PLIST="/Library/LaunchDaemons/${LABEL}.plist"
-WARP_CLI="/usr/local/bin/warp-cli"; [ -x "$WARP_CLI" ] || WARP_CLI="$(command -v warp-cli || echo /usr/local/bin/warp-cli)"
+# warp-cli is executed as root, so it is never looked up through /usr/local/bin (a
+# user-writable directory on many Macs: whoever can write it can repoint the symlink).
+# The real binary inside the app bundle is used, and only after warp_cli_trusted has
+# checked its directory chain and Cloudflare's Developer ID signature.
+WARP_APP_CLI="/Applications/Cloudflare WARP.app/Contents/Resources/warp-cli"
+CF_TEAM="68WVV388M8"
+WARP_CLI=""; WARP_CLI_ID=""
+# What actually runs as root is a COPY in a root-only directory, verified after copying:
+# the bundle path runs through /Applications (admin-group writable), so checking the
+# bundle's file and then executing it by path left a window to swap it in between.
+WARP_CLI_DIR="/Library/PrivilegedHelperTools/warp-killswitch.d"
 PF_ANCHOR="com.cloudflare.warp_svc"
 WARP_V4="172.16.0.2"            # tunnel-only mode always assigns this to the utun
 STATE_DIR="/var/db/warp-killswitch"
 MARKER="$STATE_DIR/killed"
-LOCK_DIR="$STATE_DIR/lock.d"
+# The mutex is a KERNEL lock (flock via /usr/bin/lockf) on a root-only file. The kernel
+# drops it the instant the holder exits, however it exits, so there is no stale-lock logic
+# at all. 4.3's first attempts were a mkdir + pid lock; three code reviews found a new race
+# in each version (stale takeover, pid reuse after reboot, a clock step looking like a new
+# boot). The file must be root-only: anyone who can open it can hold it and so disable the
+# watchdog's strict guard.
+LOCKF=/usr/bin/lockf
+# What re-runs itself (under the lock, and from the watchdog): never "$0" when that is the
+# /usr/local/bin convenience link — that directory may be user-writable, and the link could
+# be repointed between sudo starting this and the re-exec. The real path is root-only.
+SELF="$0"; [ -L "$SELF" ] && SELF=/Library/PrivilegedHelperTools/warp-killswitch
+LOCK_FILE="/var/run/warp-killswitch.lock"
 RESUME_MARK="$STATE_DIR/reconnect-after-wake"
 LOG="/var/log/warp-killswitch.log"
 CURL=/usr/bin/curl
+PFCTL=/sbin/pfctl
+
+# Failure policy (see `policy` above).
+POLICY_FILE="$STATE_DIR/policy"
+# macOS's main pf ruleset only evaluates anchors under com.apple/* (and whatever WARP
+# adds), so the strict block is a child of com.apple; "010." sorts it before Apple's own.
+STRICT_ANCHOR="com.apple/010.panoptes.warp-strict"
+STRICT_TOKEN="$STATE_DIR/pf-token"             # "<boot time> <token>" of our pf enable reference
+STRICT_ALLOW="$STATE_DIR/strict-allow"          # extra outside-the-tunnel destinations (one CIDR per line)
+STRICT_LEARNED="$STATE_DIR/strict-endpoints"    # WARP edge endpoints seen in `warp-cli tunnel stats`
+STRICT_NOTED="$STATE_DIR/strict-blocked-notified"
+# What WARP needs to reach OUTSIDE the tunnel to rebuild it: Cloudflare's published WARP
+# ingress (WireGuard and MASQUE edge), the client orchestration API, and the DoH resolvers
+# the client bootstraps with. Port 53 is never allowed, so plain DNS cannot leak. If
+# Cloudflare moves the edge, add the new range to $STRICT_ALLOW; the endpoint WARP actually
+# uses is also learned from `tunnel stats` while it is connected.
+STRICT_WARP_EDGE="162.159.192.0/22 162.159.197.0/24 162.159.198.0/24 162.159.137.105 162.159.138.105 162.159.36.1 162.159.46.1
+2606:4700:100::/48 2606:4700:102::/48 2606:4700:d0::/48 2606:4700:d1::/48 2606:4700:7::a29f:8969 2606:4700:7::a29f:8a69"
 
 /usr/bin/install -d -m 0755 "$STATE_DIR" 2>/dev/null
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+    [ -f "$LOCK_FILE" ] && [ ! -L "$LOCK_FILE" ] || { $RM -rf "$LOCK_FILE"; /usr/bin/install -m 0600 -o root -g wheel /dev/null "$LOCK_FILE"; }
+    /usr/sbin/chown root:wheel "$LOCK_FILE" 2>/dev/null; /bin/chmod 0600 "$LOCK_FILE" 2>/dev/null
+fi
 if [ -f "$LOG" ] && [ "$(/usr/bin/stat -f%z "$LOG" 2>/dev/null || echo 0)" -gt 2000000 ]; then $MV -f "$LOG" "$LOG.1"; fi
 
 TAG=${TAG:-warp-killswitch}
@@ -80,7 +139,87 @@ tmo() {
     done
     wait "$pid"
 }
-WARP() { tmo 8 "$WARP_CLI" --accept-tos "$@"; }
+
+# ------------------------------------------------------- root-execution trust --
+# Everything this helper executes as root must be a regular, root-owned file that is not
+# group/world-writable, in a directory chain that is the same: anyone who can write any
+# link in that chain can swap the file and run their own code as root. (Same test as
+# root_only_chain in lib/common.sh; the helper is installed standalone, so it carries it.)
+#   root_only_chain PATH [apps]
+# "apps" admits exactly one exception: /Applications itself, which macOS ships root:admin
+# 0775. Everything inside the bundle must still be strictly root-only, and the caller
+# must additionally verify the code signature (warp_cli_trusted does).
+root_only_chain() {
+    local p="$1" apps="${2:-}" mode
+    [ -e "$p" ] && [ ! -L "$p" ] || return 1
+    while :; do
+        [ -L "$p" ] && return 1
+        [ "$(/usr/bin/stat -f %u "$p" 2>/dev/null)" = 0 ] || return 1
+        mode=$(/usr/bin/stat -f %Lp "$p" 2>/dev/null) || return 1
+        case "$mode" in
+            *[2367]?|*?[2367])
+                # group- or world-writable; only /Applications (group admin, not world) passes
+                [ "$apps" = apps ] && [ "$p" = /Applications ] \
+                    && [ "$(/usr/bin/stat -f %g "$p")" = 80 ] \
+                    && case "$mode" in *?[2367]) false ;; *) true ;; esac \
+                    || return 1 ;;
+        esac
+        [ "$p" = / ] && return 0
+        p=$(/usr/bin/dirname "$p")
+    done
+}
+
+# Report a refusal once per distinct reason (this runs in subshells and in the watchdog
+# loop, so the "already said it" memory lives in a file). 0 = new (logged), 1 = repeat.
+refuse_note() {
+    local f="$STATE_DIR/refused-$1" msg="$2"
+    [ "$($CAT "$f" 2>/dev/null)" = "$msg" ] && return 1
+    printf '%s\n' "$msg" > "$f"
+    log "! REFUSED: $msg"
+    return 0
+}
+
+# 0 and WARP_CLI set if the in-bundle warp-cli may be run as root: root-only chain (with
+# the /Applications exception) AND a valid signature chaining to Apple's Developer ID
+# anchor with Cloudflare's Team ID. Re-verified whenever the file's identity (device,
+# inode, mtime, ctime) changes — a WARP update, or a swap.
+warp_cli_trusted() {
+    local f="$WARP_APP_CLI" id copy="$WARP_CLI_DIR/warp-cli" cid tmp
+    id=$(/usr/bin/stat -f '%d:%i:%m:%c' "$f" 2>/dev/null) || { WARP_CLI=""; refuse_note warp-cli "warp-cli not found at $f"; return 1; }
+    cid=$(/usr/bin/stat -f '%d:%i:%m:%c' "$copy" 2>/dev/null)
+    [ -n "$WARP_CLI" ] && [ "$id|$cid" = "$WARP_CLI_ID" ] && return 0
+    WARP_CLI=""; WARP_CLI_ID=""
+    if ! root_only_chain "$f" apps; then
+        refuse_note warp-cli "$f (or a directory above it) is writable by a non-root user — not running it as root"
+        return 1
+    fi
+    # A copy made from this bundle file before (same source identity) and still in place
+    # is reused; otherwise copy afresh. Either way the COPY is what gets verified and run.
+    if [ ! -f "$copy" ] || [ "$($CAT "$WARP_CLI_DIR/source-id" 2>/dev/null)" != "$id" ]; then
+        /usr/bin/install -d -m 0755 -o root -g wheel "$WARP_CLI_DIR" 2>/dev/null
+        root_only_chain "$WARP_CLI_DIR" || { refuse_note warp-cli "$WARP_CLI_DIR is not root-only — not running warp-cli as root"; return 1; }
+        tmp="$WARP_CLI_DIR/warp-cli.new.$$"
+        /usr/bin/install -m 0755 -o root -g wheel "$f" "$tmp" 2>/dev/null || { $RM -f "$tmp"; refuse_note warp-cli "could not copy $f"; return 1; }
+        if ! /usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$CF_TEAM\"" "$tmp" >/dev/null 2>&1; then
+            $RM -f "$tmp"
+            refuse_note warp-cli "$f is not validly signed by Cloudflare ($CF_TEAM) — not running it as root"
+            return 1
+        fi
+        if ! $MV -f "$tmp" "$copy"; then
+            $RM -f "$tmp"; refuse_note warp-cli "could not install the verified copy at $copy"; return 1
+        fi
+        printf '%s\n' "$id" > "$WARP_CLI_DIR/source-id"
+        cid=$(/usr/bin/stat -f '%d:%i:%m:%c' "$copy" 2>/dev/null)
+    elif ! /usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$CF_TEAM\"" "$copy" >/dev/null 2>&1; then
+        $RM -f "$copy" "$WARP_CLI_DIR/source-id"
+        refuse_note warp-cli "the verified copy $copy no longer verifies — removed; it will be re-made from the bundle"
+        return 1
+    fi
+    WARP_CLI="$copy"; WARP_CLI_ID="$id|$cid"
+    $RM -f "$STATE_DIR/refused-warp-cli"
+    return 0
+}
+WARP() { warp_cli_trusted || return 126; tmo 8 "$WARP_CLI" --accept-tos "$@"; }
 
 # Desktop notification to the console user (we run as root). The text travels as
 # osascript ARGUMENTS, never spliced into AppleScript source: nothing in a title or
@@ -231,8 +370,21 @@ link_ok() {
     local a
     a=$(/usr/sbin/arp -n "$LINK_GW" 2>/dev/null)
     case "$a" in
-        *" at "*)      LINK_HOW=arp; case "$a" in *incomplete*) return 1 ;; esac; return 0 ;;
-        *"no entry"*)  LINK_HOW=arp; [ -n "$(/usr/sbin/arp -an 2>/dev/null)" ] && return 1 ;;   # table readable, gw absent
+        *" at "*)      LINK_HOW=arp
+                       case "$a" in *incomplete*)
+                           if is_strict && pf_enabled && strict_loaded; then LINK_HOW="ifstate(strict: ARP not forceable)"; return 0; fi
+                           return 1 ;;
+                       esac; return 0 ;;
+        *"no entry"*)  LINK_HOW=arp
+                       # Under the strict block the nc probe above is dropped in ip_output,
+                       # before ARP ever runs, so an expired gateway entry cannot be
+                       # refreshed and "no entry" says nothing about the link. Judge by
+                       # interface state instead — otherwise a dead daemon is never healed
+                       # and a strict Mac stays dark (code review, 2026-11-29).
+                       # (A dead gateway then reads as "up" and strict heal retries every
+                       # 60 s instead of backing off — the price of never wrongly giving up.)
+                       if is_strict && pf_enabled && strict_loaded; then LINK_HOW="ifstate(strict: ARP not forceable)"; return 0; fi
+                       [ -n "$(/usr/sbin/arp -an 2>/dev/null)" ] && return 1 ;;   # table readable, gw absent
     esac
     # ARP table came back EMPTY: the macOS 27 enumeration blank (we were forked
     # from a non-Apple binary — xbar, Homebrew bash, iTerm). Networking itself
@@ -336,6 +488,226 @@ restore_dns() {
     log "  DNS restored from backup"
 }
 
+start_daemon() {   # undo stop_daemon and wait (≤ ~10 s) for warp-cli to answer
+    /bin/launchctl enable "system/$LABEL" >/dev/null 2>&1
+    /bin/launchctl bootstrap system "$PLIST" >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        warp_cli_trusted && tmo 5 "$WARP_CLI" --accept-tos status >/dev/null 2>&1 && return 0
+        /bin/sleep 1
+    done
+    return 1
+}
+
+# ---------------------------------------------------------- failure policy --
+# open   = fail-open recovery (default): a WARP that cannot be repaired is left off and
+#          plain internet is restored and PROVEN.
+# strict = fail-closed privacy: our own pf anchor blocks every outbound packet that is
+#          not inside a tunnel interface. It is enforced by the kernel, independent of
+#          WARP, its daemon and this helper; the watchdog re-asserts it every tick and the
+#          boot LaunchDaemon (local.warp-killswitch.policy) re-applies it after a reboot.
+policy() { case "$($CAT "$POLICY_FILE" 2>/dev/null)" in strict) echo strict ;; *) echo open ;; esac; }
+is_strict() { [ "$(policy)" = strict ]; }
+
+# Destinations allowed outside the tunnel. Reads stdin; prints the entries that are real
+# IPv4/IPv6 addresses or CIDRs (octets <= 255, prefix <= 32/128, at most one "::", <= 8
+# groups of <= 4 hex digits). `cidrs_only invalid` prints the rejected ones instead. A
+# single entry pfctl refuses would make it refuse the WHOLE anchor — no block at all
+# under a policy that says fail-closed — so nothing unvalidated is ever handed to it.
+cidrs_only() {
+    /usr/bin/sed 's/#.*//' | /usr/bin/tr -s ' \t' '\n\n' | /usr/bin/awk -v want="${1:-valid}" '
+        function v4(a,   n, part, o, i) {
+            n = split(a, part, "/"); if (n > 2) return 0
+            if (n == 2 && (part[2] !~ /^[0-9]+$/ || part[2] + 0 > 32)) return 0
+            if (split(part[1], o, ".") != 4) return 0
+            for (i = 1; i <= 4; i++) if (o[i] !~ /^[0-9]+$/ || o[i] + 0 > 255) return 0
+            return 1
+        }
+        # groups GS: count of colon-separated groups, each 1-4 hex digits; -1 if any is
+        # empty or too long. An empty side of "::" counts as 0 groups.
+        function groups(gs,   n, x, i) {
+            if (gs == "") return 0
+            n = split(gs, x, ":")
+            for (i = 1; i <= n; i++) if (x[i] !~ /^[0-9A-Fa-f]+$/ || length(x[i]) > 4) return -1
+            return n
+        }
+        function v6(a,   n, part, h, k, l, r) {
+            n = split(a, part, "/"); if (n > 2) return 0
+            if (n == 2 && (part[2] !~ /^[0-9]+$/ || part[2] + 0 > 128)) return 0
+            h = part[1]
+            if (h !~ /^[0-9A-Fa-f:]+$/ || h !~ /:/) return 0
+            k = index(h, "::")
+            if (k == 0) return groups(h) == 8                       # full form: exactly 8 groups
+            if (index(substr(h, k + 2), "::")) return 0              # at most one "::"
+            l = groups(substr(h, 1, k - 1)); r = groups(substr(h, k + 2))
+            return l >= 0 && r >= 0 && l + r <= 7                    # "::" stands for >= 1 group
+        }
+        NF == 0 { next }
+        { ok = v4($0) || v6($0) }
+        ok && want == "valid" { print }
+        !ok && want == "invalid" { print }' | /usr/bin/sort -u
+}
+# The WARP edge: built-in list + endpoints learned from `tunnel stats`.
+strict_edge() {
+    # shellcheck disable=SC2086  # the built-in list is whitespace-separated on purpose
+    { printf '%s\n' $STRICT_WARP_EDGE; $CAT "$STRICT_LEARNED" 2>/dev/null; } | cidrs_only
+}
+strict_rules() {
+    local tun="" i
+    # Rules may name interfaces that do not exist yet; pf applies them when they appear.
+    # A packet only leaves through a utun/ipsec interface if routing sent it into a tunnel.
+    for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31; do tun="$tun utun$i,"; done
+    for i in 0 1 2 3 4 5 6 7; do tun="$tun ipsec$i,"; done
+    local own
+    printf 'table <panoptes_warp_edge> const { %s }\n' "$(strict_edge | /usr/bin/tr '\n' ' ')"
+    # Your own exceptions (e.g. the LAN: 192.168.1.0/24), all ports — a deliberate choice.
+    own=""
+    [ -n "${STRICT_NO_OWN:-}" ] || own=$($CAT "$STRICT_ALLOW" 2>/dev/null | cidrs_only | /usr/bin/tr '\n' ' ')
+    # Passes KEEP STATE. These rules are quick and evaluated before WARP's own anchor, so a
+    # stateless pass would pre-empt WARP's stateful one, and WARP's lockdown would then drop
+    # the replies from its own edge: the tunnel goes to "Connecting" and never comes back
+    # (measured 2026-11-29, rows 10 and 13 of docs/TESTING.md). "flags any" lets a TCP flow
+    # that was already open when the block appeared create state mid-stream.
+    # Tunnel and loopback state is IF-BOUND: pf states float across interfaces by default,
+    # and a connection opened inside the tunnel must not keep flowing out of en0, in the
+    # clear, once the tunnel dies and the route falls back.
+    printf '%s\n' \
+        'pass out quick on lo0 all flags any keep state (if-bound)' \
+        "pass out quick on { ${tun%,} } all flags any keep state (if-bound)" \
+        'pass out quick inet proto udp from any port 68 to any port 67 keep state' \
+        'pass out quick inet6 proto udp from any port 546 to any port 547 keep state' \
+        'pass out quick inet6 proto icmp6 from any to any icmp6-type { routersol, neighbrsol, neighbradv } no state' \
+        'pass out quick proto tcp from any to <panoptes_warp_edge> port != 53 flags any keep state' \
+        'pass out quick proto udp from any to <panoptes_warp_edge> port != 53 keep state'
+    [ -n "$own" ] && printf 'pass out quick from any to { %s } flags any keep state\n' "$own"
+    printf '%s\n' 'block drop out quick all'
+}
+# kern.bootsessionuuid, not kern.boottime: boottime is recomputed when the clock is stepped
+# (NTP, re-sync after wake), so it can change within one boot.
+boot_id() { /usr/sbin/sysctl -n kern.bootsessionuuid 2>/dev/null; }
+pf_enabled() { $PFCTL -s info 2>/dev/null | $GREP -q '^Status: Enabled'; }
+strict_loaded() { $PFCTL -a "$STRICT_ANCHOR" -s rules 2>/dev/null | $GREP -q '^block drop out quick all'; }
+strict_main_ok() { $PFCTL -s rules 2>/dev/null | $GREP -qF 'anchor "com.apple/*"'; }
+# Hold our OWN pf enable reference (pfctl -E), once per boot: WARP enables pf with a
+# reference of its own and drops it when it disconnects or dies, which would otherwise
+# switch pf — and the block — off with it.
+strict_pf_ref() {
+    local boot tb="" tok=""
+    boot=$(boot_id)
+    { read -r tb tok < "$STRICT_TOKEN"; } 2>/dev/null
+    [ -n "$boot" ] && [ "$tb" = "$boot" ] && pf_enabled && return 0
+    tok=$($PFCTL -E 2>&1 | /usr/bin/sed -n 's/.*[Tt]oken *: *\([0-9][0-9]*\).*/\1/p' | /usr/bin/head -1)
+    printf '%s %s\n' "${boot:-0}" "${tok:-unknown}" > "$STRICT_TOKEN"
+    pf_enabled
+}
+# strict_check -> "enforced", or the reason it is not (exit 1)
+strict_check() {
+    pf_enabled     || { echo "pf is disabled"; return 1; }
+    strict_main_ok || { echo "the main pf ruleset does not evaluate com.apple/* anchors"; return 1; }
+    strict_loaded  || { echo "the block rule is not loaded in $STRICT_ANCHOR"; return 1; }
+    echo enforced
+}
+# strict_enforce [reload] — load (or reload) the block, hold pf on, verify. 0 = verified.
+strict_enforce() {
+    local why out bad fresh=0
+    strict_loaded || fresh=1
+    if [ "$fresh" -eq 1 ] || [ "${1:-}" = reload ]; then
+        # pfctl always prints a "use of -f could flush rules" notice; keep it out of the
+        # log unless the load actually failed.
+        bad=$($CAT "$STRICT_ALLOW" 2>/dev/null | cidrs_only invalid | /usr/bin/tr '\n' ' ')
+        [ -n "$bad" ] && refuse_note strict-allow "ignoring invalid entries in $STRICT_ALLOW: $bad"
+        # One retry: a concurrent load of the same anchor fails with "Resource busy".
+        if ! out=$(strict_rules | $PFCTL -q -a "$STRICT_ANCHOR" -f - 2>&1) \
+            && ! { /bin/sleep 1; out=$(strict_rules | $PFCTL -q -a "$STRICT_ANCHOR" -f - 2>&1); }; then
+            log "! pfctl refused the strict ruleset: $(printf '%s' "$out" | $GREP -v -e 'Use of -f' -e 'present in the main' -e 'See /etc/pf.conf' | /usr/bin/tr '\n' ' ')"
+            # Fail CLOSED: whatever pfctl disliked, the block without your own exceptions
+            # is still a block. Never end up with none.
+            if out=$(STRICT_NO_OWN=1 strict_rules | $PFCTL -q -a "$STRICT_ANCHOR" -f - 2>&1); then
+                log "! loaded the strict block WITHOUT $STRICT_ALLOW exceptions — fix that file, then: warp-killswitch enforce"
+            fi
+        fi
+    fi
+    strict_pf_ref
+    if ! strict_main_ok && [ -z "$($PFCTL -s rules 2>/dev/null)" ]; then
+        log "  main pf ruleset is empty — loading /etc/pf.conf so com.apple/* anchors are evaluated"
+        out=$($PFCTL -q -f /etc/pf.conf 2>&1) || log "! pfctl could not load /etc/pf.conf: $out"
+    fi
+    # A flow that already has a pf state entry is never re-evaluated against new rules
+    # (the README's dead-tunnel test notes): drop all state once when the block appears.
+    if [ "$fresh" -eq 1 ]; then
+        $PFCTL -q -k 0.0.0.0/0 >/dev/null 2>&1
+        $PFCTL -q -k ::/0 >/dev/null 2>&1
+    fi
+    why=$(strict_check)
+    if [ "$why" = enforced ]; then
+        [ "$fresh" -eq 1 ] && log "strict policy: outbound block ENFORCED and verified ($STRICT_ANCHOR)"
+        $RM -f "$STATE_DIR/refused-strict"
+        return 0
+    fi
+    refuse_note strict "strict policy NOT enforced: $why" \
+        && notify "Strict policy NOT enforced" "Traffic outside the tunnel is NOT blocked: $why. See /var/log/warp-killswitch.log."
+    return 1
+}
+strict_release() {
+    local tb="" tok=""
+    $PFCTL -q -a "$STRICT_ANCHOR" -F all >/dev/null 2>&1
+    { read -r tb tok < "$STRICT_TOKEN"; } 2>/dev/null
+    if [ -n "$tb" ] && [ "$tb" = "$(boot_id)" ]; then
+        case "$tok" in ''|*[!0-9]*) ;; *) $PFCTL -q -X "$tok" >/dev/null 2>&1 ;; esac
+    fi
+    $RM -f "$STRICT_TOKEN" "$STRICT_NOTED" "$STATE_DIR/refused-strict"
+}
+# pf_locked __guard|__learn — the watchdog's strict work, under the mutex. Inside a locked
+# run (WK_LOCKED) it runs directly; otherwise as a short locked child, non-blocking: if
+# another operation holds the lock, skip — that operation applies the policy itself. Every
+# change to the strict anchor goes through the mutex; without it the watchdog could read
+# "strict", `policy open` could remove the block, and the watchdog would load it back with
+# nothing left to remove it (seen 2026-11-29: blocked while the policy says open).
+pf_locked() {
+    if [ -n "${WK_LOCKED:-}" ]; then
+        case "$1" in __guard) strict_guard_locked ;; __learn) strict_learn ;; esac
+        return 0
+    fi
+    WK_LOCKED=1 "$LOCKF" -k -t 0 "$LOCK_FILE" /bin/bash "$SELF" "$1" >/dev/null 2>&1
+    return 0
+}
+# The watchdog's per-tick guard, both ways: strict -> re-apply the block if something
+# removed it; open -> remove a block (or pf reference) that should not be there. The policy
+# is read again under the lock, so a concurrent policy change always wins.
+strict_guard_locked() {
+    if is_strict; then
+        strict_check >/dev/null || strict_enforce
+    elif strict_loaded || [ -f "$STRICT_TOKEN" ]; then
+        log "policy is open but a strict block is loaded — removing it"
+        strict_release
+    fi
+    return 0
+}
+strict_guard() { pf_locked __guard; }
+# Remember the edge endpoint WARP is actually using, so a later reconnect can reach it
+# even if Cloudflare has moved it outside the built-in ranges.
+strict_learn() {
+    local eps new
+    is_strict || return 0
+    eps=$(WARP tunnel stats 2>/dev/null | strip_ansi | $GREP -i 'endpoint' \
+          | $GREP -oE '([0-9]{1,3}\.){3}[0-9]{1,3}|\[[0-9A-Fa-f:]+\]' | /usr/bin/tr -d '[]')
+    [ -n "$eps" ] || return 0
+    # Most recent last, each address once, the newest 32 kept: an endpoint in use is moved
+    # to the end, so it is never the one evicted.
+    # shellcheck disable=SC2086
+    new=$( { $CAT "$STRICT_LEARNED" 2>/dev/null; printf '%s\n' $eps; } | $GREP -v '^$' \
+           | /usr/bin/awk '{ last[$0] = NR; line[NR] = $0 } END { for (i = 1; i <= NR; i++) if (last[line[i]] == i) print line[i] }' \
+           | /usr/bin/tail -n 32)
+    [ "$new" = "$($CAT "$STRICT_LEARNED" 2>/dev/null)" ] && return 0
+    printf '%s\n' "$new" > "$STRICT_LEARNED"
+    log "strict policy: learned WARP endpoint(s) $(printf '%s ' $eps)— allowed outside the tunnel"
+    strict_enforce reload
+}
+strict_blocked_note() {   # once per outage
+    [ -f "$STRICT_NOTED" ] && return 0
+    : > "$STRICT_NOTED"
+    notify "WARP down - traffic blocked" "Strict policy: nothing leaves this Mac outside the tunnel until WARP reconnects."
+}
+
 # -------------------------------------------------------------- escalation --
 escalate() {
     log "  ! still offline — escalating"
@@ -374,6 +746,17 @@ warp_down() {
     : > "$MARKER"
     if [ "$keep_dns" -eq 0 ]; then save_dns; log "  DNS -> DHCP on every service (captive-portal friendly)"; else log "  DNS left as configured"; fi
     flush_dns_cache
+    if is_strict; then
+        # Fail-closed: WARP is gone and so is everything outside a tunnel. Proving plain
+        # internet (and escalating to get it) would be the opposite of the policy.
+        if strict_enforce; then
+            log "  = STRICT policy: WARP is down and every non-tunnel packet stays BLOCKED (policy open = plain internet)"
+            notify "WARP torn down - traffic blocked" "Strict policy keeps everything outside the tunnel blocked. Rebuild WARP, or switch the policy to open."
+            return 0
+        fi
+        log "  ! STRICT policy could not be verified — see above"
+        return 1
+    fi
     for _ in 1 2 3 4 5; do
         if internet_or_portal; then
             log "  = ONLINE (plain internet)"
@@ -392,18 +775,22 @@ warp_up() {
     log "REBUILD begin $(caller_desc) status=$(warp_status)"
     restore_dns
     $RM -f "$MARKER"
-    /bin/launchctl enable "system/$LABEL" >/dev/null 2>&1
-    /bin/launchctl bootstrap system "$PLIST" >/dev/null 2>&1
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        tmo 5 "$WARP_CLI" --accept-tos status >/dev/null 2>&1 && break
-        /bin/sleep 1
-    done
+    is_strict && strict_enforce
+    start_daemon
     WARP connect >/dev/null 2>&1
     if wait_connected 35; then
         flush_dns_cache
+        $RM -f "$STRICT_NOTED"; strict_learn
         log "  = CONNECTED, tunnel verified: $(egress_line)"
         notify "WARP rebuilt" "Tunnel up, DNS restored."
         return 0
+    fi
+    if is_strict; then
+        # Leave the daemon enabled and connecting: the watchdog keeps retrying, and the
+        # block stays up the whole time.
+        log "  ! no working tunnel after 35s (status=$(warp_status)) — STRICT policy: traffic stays blocked; the watchdog keeps retrying"
+        notify "WARP could not connect" "Strict policy: traffic stays blocked. The watchdog keeps retrying; or switch the policy to open."
+        return 1
     fi
     log "  ! no working tunnel after 35s (status=$(warp_status)) — rolling back to a clean disconnected state"
     WARP disconnect >/dev/null 2>&1; /bin/sleep 2
@@ -414,12 +801,50 @@ warp_up() {
     return 1
 }
 
+# Strict policy: the block is never lifted, so every path ends in "tunnel back" or "still
+# blocked, retry" — never "WARP left off, plain internet restored".
+# Exit codes: 0 tunnel verified, 2 link down, 4 tunnel still down (traffic stays blocked).
+heal_strict() {
+    local st
+    if online_now; then   # only tunnel traffic can leave, so this IS the tunnel working
+        $RM -f "$STRICT_NOTED"
+        if ! dns_ok; then log "tunnel works but DNS fails — flushing caches"; flush_dns_cache; fi
+        return 0
+    fi
+    if ! link_ok; then log "link layer down (dev=${LINK_DEV:-none} gw=${LINK_GW:-none}) — not a WARP problem"; return 2; fi
+    st=$(warp_status)
+    log "offline under STRICT policy (status=$st, $(artifacts_desc)) — outbound stays blocked; repairing the tunnel"
+    strict_blocked_note
+    if ! daemon_alive; then
+        log "  daemon not running — purging its leftovers and restarting it"
+        purge_artifacts; start_daemon
+    else
+        WARP disconnect >/dev/null 2>&1
+        /bin/sleep 3
+        if artifacts_present; then
+            log "  disconnect did NOT clear WARP's artifacts ($(artifacts_desc)) — daemon wedged; restarting it"
+            stop_daemon; purge_artifacts; start_daemon
+        fi
+    fi
+    WARP connect >/dev/null 2>&1
+    if wait_connected 30; then
+        flush_dns_cache; $RM -f "$STRICT_NOTED"; strict_learn
+        log "recovered under strict policy ($(egress_line)) — the block was never lifted"
+        notify "WARP recovered" "Tunnel is back. Strict policy kept everything else blocked meanwhile."
+        return 0
+    fi
+    log "tunnel still down (status=$(warp_status)) — outbound stays BLOCKED (strict); retrying after back-off"
+    return 4
+}
+
 # Exit codes: 0 healthy/repaired, 2 not-WARP (upstream), 3 captive portal, 4 WARP left off.
 heal() {
     local why="${1:-manual}" st rc
     TAG="warp-killswitch[heal:$why]"
     [ "$why" = watchdog ] || log "heal requested ($(caller_desc))"
+    strict_guard
     if is_killed; then log "killed by user — nothing to do"; return 0; fi
+    if is_strict; then heal_strict; return $?; fi
     if ! link_ok; then log "link layer down (dev=${LINK_DEV:-none} gw=${LINK_GW:-none}) — not a WARP problem"; return 2; fi
     st=$(warp_status)
     if online_now; then
@@ -477,7 +902,7 @@ wake_reconnect() {
     if [ "$st" = Connected ] && online_now; then log "  wake: tunnel already healthy"; return 0; fi
     log "  wake: reconnecting WARP (status=$st)"
     WARP connect >/dev/null 2>&1
-    if wait_connected 30; then flush_dns_cache; log "  wake: tunnel verified up"; return 0; fi
+    if wait_connected 30; then flush_dns_cache; pf_locked __learn; log "  wake: tunnel verified up"; return 0; fi
     log "  wake: reconnect did not settle — leaving it to the normal heal path"
     return 1
 }
@@ -487,12 +912,21 @@ watchdog() {
     # A wall-clock jump far larger than our own interval means the machine was
     # asleep: that is native wake detection with no dependencies. The threshold is
     # well clear of a slow iteration (a wedged daemon can stretch one to ~40 s).
-    local last_tick wake_gap=120
+    local last_tick wake_gap=120 tick=0
     last_tick=$(/bin/date +%s)
     TAG="warp-watchdog"
-    log "started (interval=${interval}s, act after $need consecutive failures, wake gap ${wake_gap}s)"
+    log "started (interval=${interval}s, act after $need consecutive failures, wake gap ${wake_gap}s, policy=$(policy))"
+    strict_guard          # locked, and re-reads the policy: never races a policy change
+    warp_cli_trusted
     while :; do
         /bin/sleep "$interval"
+        tick=$((tick + 1))
+        # Verify in THIS shell so the result is cached for the subshells below; it only
+        # re-runs codesign when the binary's identity changes (a WARP update, or a swap).
+        warp_cli_trusted
+        # Strict policy is re-asserted every tick, killed or not: nothing but a policy
+        # change may lift it.
+        strict_guard
         now=$(/bin/date +%s)
         if [ $(( now - last_tick )) -gt "$wake_gap" ]; then
             log "wall-clock jumped $(( now - last_tick ))s — machine woke from sleep"
@@ -503,9 +937,11 @@ watchdog() {
         if is_killed; then fails=0; dfails=0; continue; fi
         if online_now; then
             fails=0
+            if [ -f "$STRICT_NOTED" ]; then $RM -f "$STRICT_NOTED"; log "tunnel back — the strict block held throughout the outage"; fi
+            [ $((tick % 30)) -eq 0 ] && pf_locked __learn     # ~5 min: keep the learned edge endpoint current
             if ! daemon_alive && artifacts_present; then
                 log "daemon dead with leftovers ($(artifacts_desc)) — purging"
-                "$0" purge >/dev/null 2>&1
+                "$SELF" purge >/dev/null 2>&1
             fi
             if dns_ok; then dfails=0; else
                 dfails=$((dfails + 1))
@@ -519,8 +955,13 @@ watchdog() {
         if [ "$fails" -lt "$need" ]; then log "offline with link up ($fails/$need) $(artifacts_desc)"; continue; fi
         log "offline with link up ($fails/$need) warp=$(warp_status) $(artifacts_desc) — healing"
         fails=0
-        "$0" heal watchdog; rc=$?              # heal takes the lock itself
-        case "$rc" in 0) backoff=60 ;; 3) backoff=600 ;; *) backoff=300 ;; esac
+        "$SELF" heal watchdog; rc=$?              # heal takes the lock itself
+        case "$rc" in
+            0) backoff=60 ;;
+            3) backoff=600 ;;
+            4) if is_strict; then backoff=60; else backoff=300; fi ;;   # strict: blocked until it works, so retry sooner
+            *) backoff=300 ;;
+        esac
         backoff_until=$(( $(/bin/date +%s) + backoff ))
         log "heal rc=$rc — next action no sooner than ${backoff}s"
     done
@@ -542,7 +983,7 @@ sleep_pre() {
     if [ "$(warp_status)" = Connected ]; then
         : > "$RESUME_MARK"
         log "sleep: disconnecting WARP cleanly"
-        tmo 10 "$WARP_CLI" --accept-tos disconnect >/dev/null 2>&1
+        warp_cli_trusted && tmo 10 "$WARP_CLI" --accept-tos disconnect >/dev/null 2>&1
     fi
     return 0
 }
@@ -563,7 +1004,12 @@ status_cmd() {
     echo "warp-killswitch status — $(/bin/hostname -s)  $(/bin/date '+%F %T')"
     echo "  killswitch : $killed   (dns: $dns)"
     echo "  daemon     : $(daemon_alive && echo running || echo stopped) / $(/bin/launchctl print-disabled system 2>/dev/null | $GREP -q "\"$LABEL\" => disabled" && echo disabled || echo enabled)"
-    echo "  warp-cli   : $(warp_status)"
+    echo "  warp-cli   : $(warp_status)   ($(if warp_cli_trusted; then echo "trusted: Cloudflare $CF_TEAM signature; runs as a verified root-only copy"; else echo "REFUSED — $($CAT "$STATE_DIR/refused-warp-cli" 2>/dev/null)"; fi))"
+    if is_strict; then
+        echo "  policy     : strict (fail-closed) — $(strict_check || true)"
+    else
+        echo "  policy     : open (fail-open recovery: plain internet when WARP cannot be repaired)"
+    fi
     if link_ok; then link="ok  dev=$LINK_DEV gw=${LINK_GW:-none} via=${LINK_HOW:-route}"; else link="DOWN dev=${LINK_DEV:-none} gw=${LINK_GW:-none} via=${LINK_HOW:-route}"; fi
     echo "  link       : $link"
     if online_now; then inet=online; else inet=OFFLINE; fi
@@ -572,7 +1018,7 @@ status_cmd() {
     eg=$(egress_line); echo "  egress     : ${eg:-unreachable}"
     echo "  artifacts  : $(artifacts_desc)"
     echo "  watchdog   : $(/bin/launchctl print system/local.warp-killswitch.watchdog 2>/dev/null | $GREP -q 'state = running' && echo running || echo NOT running)"
-    echo "  sleep hook : $([ -f /Library/LaunchDaemons/local.warp-killswitch.sleepwatcher.plist ] && echo 'sleepwatcher (disconnects before sleep)' || echo 'not used — watchdog detects wake')"
+    echo "  sleep hook : $([ -f /Library/LaunchDaemons/local.warp-killswitch.sleepwatcher.plist ] && echo "sleepwatcher (root-only binary required: $(/bin/launchctl print system/local.warp-killswitch.sleepwatcher 2>/dev/null | $GREP -q 'state = running' && echo running || echo 'not running'))" || echo 'not used — watchdog detects wake')"
     echo "  Wi-Fi DNS  : $(/usr/sbin/networksetup -getdnsservers Wi-Fi 2>/dev/null | /usr/bin/tr '\n' ' ')"
     echo "  helper     : $0 $(helper_safe "$0" && echo 'root-only path, 0755' || echo 'WARNING: writable by a non-root user — re-run the installer')"
     tainted && echo "  note       : ARP/socket enumeration is BLANKED for this caller (macOS 27, non-Apple parent); down/up/heal auto-redispatch via launchd"
@@ -606,42 +1052,65 @@ relaunch_via_launchd() {
     case "$rc" in ''|*[!0-9]*) return 0 ;; *) return "$rc" ;; esac
 }
 
-# Is the running helper itself safe to trust with a NOPASSWD rule: a regular root-owned
-# file, not group/world-writable, in a directory chain that is the same? (The installer
+# Is the running helper itself safe to trust with a NOPASSWD rule? (The installer
 # guarantees this; `status` re-checks it so drift is visible.)
 helper_safe() {
-    local f="$1" d m
+    local f="$1"
     [ -L "$f" ] && f=$(/usr/bin/readlink "$f")      # invoked through the /usr/local/bin link
-    [ -f "$f" ] && [ ! -L "$f" ] || return 1
-    [ "$(/usr/bin/stat -f %u "$f")" = 0 ] || return 1
-    m=$(/usr/bin/stat -f %Lp "$f"); case "$m" in *[2367]?|*?[2367]) return 1 ;; esac
-    d=$(/usr/bin/dirname "$f")
-    while :; do
-        [ "$(/usr/bin/stat -f %u "$d")" = 0 ] || return 1
-        m=$(/usr/bin/stat -f %Lp "$d"); case "$m" in *[2367]?|*?[2367]) return 1 ;; esac
-        [ "$d" = / ] && return 0
-        d=$(/usr/bin/dirname "$d")
-    done
+    [ -f "$f" ] && root_only_chain "$f"
 }
 
-# mkdir mutex (no flock on macOS). with_lock waits up to 60s; try_lock is non-blocking.
-# The owner pid is written INSIDE the acquire step: a helper killed between mkdir and
-# a later pid write would otherwise leave a lock that never qualifies as stale.
-release_lock() { $RM -rf "$LOCK_DIR"; }
-with_lock() {
-    for _ in $(/usr/bin/seq 1 60); do
-        if /bin/mkdir "$LOCK_DIR" 2>/dev/null; then trap release_lock EXIT; echo $$ > "$LOCK_DIR/pid"; return 0; fi
-        # stale lock: owner gone, or no owner recorded (died mid-acquire)
-        if ! [ -f "$LOCK_DIR/pid" ] || ! /bin/kill -0 "$($CAT "$LOCK_DIR/pid" 2>/dev/null)" 2>/dev/null; then
-            /bin/sleep 1   # give a concurrent acquirer its moment to write the pid
-            if ! [ -f "$LOCK_DIR/pid" ] || ! /bin/kill -0 "$($CAT "$LOCK_DIR/pid" 2>/dev/null)" 2>/dev/null; then $RM -rf "$LOCK_DIR"; fi
-            continue
+# policy [open|strict] — show or set the failure policy. Deliberately NOT in the sudoers
+# rule: changing what happens when the tunnel fails needs the admin password.
+policy_cmd() {
+    TAG="warp-killswitch[policy]"
+    case "${1:-}" in
+        "")  echo "policy: $(policy)"
+             if is_strict; then echo "enforcement: $(strict_check || true)"; fi
+             return 0 ;;
+        open|strict) ;;
+        *)   echo "usage: $0 policy [open|strict]" >&2; return 2 ;;
+    esac
+    printf '%s\n' "$1" > "$POLICY_FILE.tmp" && /bin/chmod 0644 "$POLICY_FILE.tmp" && $MV -f "$POLICY_FILE.tmp" "$POLICY_FILE"
+    log "policy set to $1 ($(caller_desc))"
+    if [ "$1" = strict ]; then
+        if strict_enforce; then
+            [ "$(warp_status)" = Connected ] && strict_learn
+            echo "strict: outbound traffic outside a tunnel is blocked now and after every reboot (verified: $(strict_check))."
+            [ "$(warp_status)" = Connected ] || echo "        WARP is not connected, so this Mac is offline until it is (or until: policy open)."
+            return 0
         fi
-        /bin/sleep 1
-    done
-    log "another warp-killswitch operation is running"; exit 5
+        echo "strict: policy saved, but enforcement could NOT be verified: $(strict_check || true)" >&2
+        return 1
+    fi
+    strict_release
+    log "strict block removed; recovery is fail-open again"
+    echo "open: strict block removed; when WARP cannot be repaired, plain internet is restored."
 }
-try_lock() { /bin/mkdir "$LOCK_DIR" 2>/dev/null || exit 0; trap release_lock EXIT; echo $$ > "$LOCK_DIR/pid"; }
+
+# enforce — apply the configured policy once (boot LaunchDaemon; also safe by hand).
+enforce_cmd() {
+    TAG="warp-killswitch[policy]"
+    if is_strict; then strict_enforce; return $?; fi
+    if strict_loaded; then log "policy is open but a strict block was loaded — removing it"; strict_release; fi
+    return 0
+}
+
+# sleepwatcher — the optional legacy sleep hook. The LaunchDaemon runs THIS helper, which
+# runs sleepwatcher as root only if the binary and every directory above it are root-only.
+# On Apple silicon Homebrew owns /opt/homebrew as the user, so a Homebrew sleepwatcher is
+# always refused: anyone running as that user could replace it and get root at next start.
+sleepwatcher_run() {
+    TAG="warp-killswitch[sleepwatcher]"
+    local c
+    for c in /opt/local/sbin/sleepwatcher /usr/local/sbin/sleepwatcher /opt/homebrew/sbin/sleepwatcher \
+             /opt/local/bin/sleepwatcher /usr/local/bin/sleepwatcher /opt/homebrew/bin/sleepwatcher; do
+        [ -e "$c" ] || [ -L "$c" ] || continue
+        if root_only_chain "$c"; then exec "$c" -V -s "$SELF sleep-pre" -w "$SELF sleep-post"; fi
+        refuse_note "sleepwatcher" "$c (or a directory above it) is not root-only — not running it as root; the watchdog handles wake by itself"
+    done
+    exit 0      # clean exit: the plist only restarts on failure, so this stays down
+}
 
 # Mutating commands from a tainted caller go through launchd (see above).
 # WK_DISPATCHED=1 marks the launchd-side run so it cannot loop.
@@ -655,16 +1124,41 @@ if [ -z "${WK_DISPATCHED:-}" ]; then
             fi ;;
     esac
 fi
+# Every state-changing command re-runs itself under the kernel lock (waits up to 60 s;
+# purge does not wait). WK_LOCKED marks the locked run. sudo resets the environment, so a
+# caller cannot set it to skip the lock.
+if [ -z "${WK_LOCKED:-}" ]; then
+    lk_wait=""
+    case "${1:-}" in
+        down|up|heal|enforce) lk_wait=60 ;;
+        policy)               [ -n "${2:-}" ] && lk_wait=60 ;;
+        purge)                lk_wait=0 ;;
+        __guard|__learn)      echo "internal command" >&2; exit 2 ;;
+    esac
+    if [ -n "$lk_wait" ]; then
+        WK_LOCKED=1 "$LOCKF" -k -t "$lk_wait" "$LOCK_FILE" /bin/bash "$SELF" "$@"; rc=$?
+        if [ "$rc" -eq 75 ]; then                 # EX_TEMPFAIL: lockf timed out
+            [ "$1" = purge ] && exit 0
+            log "another warp-killswitch operation is running"; exit 5
+        fi
+        exit "$rc"
+    fi
+fi
 case "${1:-}" in
-    down)       shift; with_lock; warp_down "$@" ;;
-    up)         with_lock; warp_up ;;
-    heal)       with_lock; heal "${2:-manual}" ;;
+    down)       shift; warp_down "$@" ;;
+    up)         warp_up ;;
+    heal)       heal "${2:-manual}" ;;
     watchdog)   watchdog ;;
-    purge)      try_lock; purge_cmd ;;
+    purge)      purge_cmd ;;
+    __guard)    strict_guard_locked ;;
+    __learn)    strict_learn ;;
     status)     status_cmd ;;
     state)      is_killed && echo killed || echo armed ;;
     verify)     if internet_or_portal; then echo online; exit 0; else echo offline; exit 1; fi ;;
     sleep-pre)  sleep_pre ;;
     sleep-post) sleep_post ;;
-    *)          echo "usage: $0 {down [--keep-dns] [--fast]|up|heal|watchdog|purge|status|state|verify}" >&2; exit 2 ;;
+    policy)     policy_cmd "${2:-}" ;;
+    enforce)    enforce_cmd ;;
+    sleepwatcher) sleepwatcher_run ;;
+    *)          echo "usage: $0 {down [--keep-dns] [--fast]|up|heal|watchdog|purge|status|state|verify|policy [open|strict]|enforce}" >&2; exit 2 ;;
 esac

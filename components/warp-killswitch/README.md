@@ -25,7 +25,8 @@ did not verify anything.
 | `warp-killswitch heal` | the decision procedure (below), on demand. |
 | `local.warp-killswitch.watchdog` | LaunchDaemon running `warp-killswitch watchdog`: every 10 s probe raw IP (parallel pings, then TCP 443 by address, no DNS); after 3 failures with the link up, `heal`. Never acts while killed. **Measured end-to-end latency on a wedged daemon: ~137 s**, not the 45 s the interval suggests — each iteration also pays `tmo 8` against the unresponsive daemon and two `netstat` route dumps for `artifacts_desc`. |
 | wake handling | **Built into the watchdog, no dependencies:** a wall-clock jump > 120 s between iterations means the machine slept, so it reconnects and verifies. A stale tunnel after wake is the most common way the Mac tunnel dies. |
-| `local.warp-killswitch.sleepwatcher` | *Optional legacy path.* Wired up only if `sleepwatcher` already exists on the machine; it adds a clean disconnect **before** sleep. Not required and not recommended to install — nothing here needs a package manager. |
+| `local.warp-killswitch.sleepwatcher` | *Optional legacy path.* Wired up only if a `sleepwatcher` binary exists **whose file and every directory above it are root-only** (in practice MacPorts' `/opt/local`); it adds a clean disconnect **before** sleep. The LaunchDaemon runs the helper (`warp-killswitch sleepwatcher`), which repeats that check on every start before exec'ing the binary, so a later `chown` cannot turn it into a root backdoor. A Homebrew `sleepwatcher` never qualifies — `/opt/homebrew` and Intel's `/usr/local` belong to the user, who could replace it and be root at the next start — and an existing hook pointing at one is removed on reinstall. Not required: nothing here needs a package manager. |
+| `local.warp-killswitch.policy` | One-shot at every boot: `warp-killswitch enforce` — re-applies the strict block (or makes sure none is left in the open policy). |
 | xbar `security-toggle.5s.sh` | the WARP / AdGuard / ProtonVPN toggles, plus *Tear Down*, *Rebuild* (while killed), *Heal now*, *Status* (dialog), and a watchdog indicator. `warp-cli` calls are time‑bounded so a wedged daemon cannot freeze the menu. Maintained once in `components/menubar/` and copied by this installer; ProtonVPN *Connect* parks the WARP stack (`down --keep-dns`) and *Disconnect* rebuilds it — see the suite README. |
 
 Link test uses `route get default` + `ifconfig status: active` + gateway
@@ -47,6 +48,110 @@ and any terminal get the same clean view the watchdog has. The
 timeout wrapper is pure bash (no perl). Plugin backups go to
 `~/Documents/SwiftBar/backups/`, never into the xbar plugin folder.
 
+## Failure policy: fail-open or fail-closed
+
+There are two defensible answers to "WARP is broken and cannot be fixed — now what?",
+and they are opposites:
+
+| Policy | When the tunnel cannot be repaired | Right for |
+|---|---|---|
+| **`open`** — fail-open recovery (default) | WARP is left off, plain internet is restored and *proven* (escalating until it works) | availability: losing connectivity is worse than an unprotected connection |
+| **`strict`** — fail-closed privacy | everything outside a tunnel stays **blocked** until a verified tunnel returns; the watchdog keeps retrying every minute | privacy: an exposed public IP or untunnelled traffic is worse than being offline |
+
+```sh
+sudo warp-killswitch policy            # show it (and, for strict, whether it is enforced)
+sudo warp-killswitch policy strict     # or: sudo bash install.sh --policy strict
+sudo warp-killswitch policy open
+```
+
+Changing the policy is deliberately **not** in the NOPASSWD rule — it always asks for the
+admin password. It is stored in `/var/db/warp-killswitch/policy` and survives reinstalls.
+
+**How strict is enforced, independently of WARP.** A `pf` ruleset of the suite's own is
+loaded into `com.apple/010.panoptes.warp-strict` (macOS's main ruleset evaluates
+`com.apple/*`; `010.` sorts it first):
+
+- pass anything leaving through a tunnel interface (`utun0–31`, `ipsec0–7`) — a packet
+  only goes there if routing put it in a tunnel — and loopback;
+- pass DHCP, DHCPv6 and IPv6 router/neighbour discovery, so the link can come up;
+- pass TCP/UDP to the WARP edge, except port 53: Cloudflare's published WARP ingress
+  ranges, its client API and bootstrap DoH addresses, plus every endpoint WARP is seen
+  using in `warp-cli tunnel stats` (learned into `/var/db/warp-killswitch/strict-endpoints`);
+- pass your own exceptions in `/var/db/warp-killswitch/strict-allow` (e.g. your LAN);
+- **block every other outbound packet, IPv4 and IPv6.**
+
+All `pf` state is flushed once when the block appears, so a flow opened before it cannot
+ride an old state entry past it. The pass rules then **keep state**: they are evaluated
+before WARP's own anchor, and a stateless pass there pre-empts WARP's stateful one, after
+which WARP's lockdown drops its own edge's replies and the tunnel never comes back (the
+first strict test run, 2026-11-29, found exactly that). State on tunnel interfaces and
+loopback is **interface-bound** (`if-bound`): `pf` states float across interfaces by
+default, and a connection opened inside the tunnel must not carry on out of `en0`, in the
+clear, once the tunnel dies and the route falls back. Every change to the anchor — by
+`policy`, `up`, `down`, `heal`, the boot job or the watchdog — happens under the helper's
+mutex — a kernel lock (`lockf`) on the root-only `/var/run/warp-killswitch.lock`, which the
+kernel releases the moment its holder exits, so no lock can ever be left stale — and the
+watchdog re-reads the policy once it holds it, so a policy change can never
+be undone by a watchdog tick that started before it (a race the second strict test run
+caught: the block came back under the open policy). In the open policy the watchdog also
+removes any strict block it finds. The helper
+holds its **own `pf` enable reference** (`pfctl -E`, once per boot), so WARP releasing its
+reference when it disconnects or dies cannot switch `pf` — and the block — off. Because
+the rules live in the kernel, the block holds while WARP, its daemon or the watchdog is
+dead; the watchdog re-asserts it every 10 s (whether WARP is killed or not), and the boot
+LaunchDaemon re-applies it after a restart. `status` reports **enforced** only when `pf` is
+enabled, the main ruleset evaluates `com.apple/*` and the block rule is loaded — otherwise
+it says which of the three is missing, and a notification says so too.
+
+Consequences of strict, by design:
+
+- *Tear Down* leaves you offline (the menu says so); `up` that fails leaves the daemon
+  connecting and the block up rather than rolling back to plain internet.
+- **Captive portals cannot be reached.** Switch to `open` for the login, then back.
+- **LAN destinations are blocked** — WARP's split-tunnel exclusions (RFC 1918, link-local)
+  route outside the tunnel. Add your LAN to `strict-allow` if you need it; DNS must be a
+  public resolver (the suite's AdGuard/DoH setup is), not a router's LAN address.
+- **ProtonVPN's servers are outside the tunnel**, so the menu refuses *Connect* under
+  strict instead of letting the Mac go dark. Add Proton's server addresses to
+  `strict-allow` if you want both.
+- If Cloudflare moves its edge outside the built-in ranges *and* WARP has never connected
+  to the new edge from this Mac, the tunnel cannot come back until the range is added to
+  `strict-allow` — the fail-closed answer to an unknown destination.
+
+`uninstall` resets the policy to `open` **before** removing the helper, so no block is ever
+left behind with nothing able to remove it.
+
+## Root-execution trust
+
+Everything the helper runs as root passes the same test as the helper itself: a real,
+root-owned file that is not group/world-writable, in a directory chain where the same is
+true up to `/`. Specifically:
+
+- **`PATH` is system directories only** (`/usr/bin:/bin:/usr/sbin:/sbin`) in the helper and
+  its installer. `/usr/local/bin` is user-owned on any Mac that ever had an Intel Homebrew
+  and on many Apple-silicon Macs, so a root process must never resolve a name there.
+- **`warp-cli` is never run through `/usr/local/bin/warp-cli`** — whoever can write that
+  directory can repoint the symlink. The helper runs the binary inside the bundle,
+  `/Applications/Cloudflare WARP.app/Contents/Resources/warp-cli`, and only after (1) its
+  directory chain passes the root-only test, with exactly one exception — `/Applications`
+  itself, which macOS ships `root:admin 0775` — and (2) `codesign` confirms a valid signature
+  chaining to Apple's Developer ID anchor with Cloudflare's Team ID `68WVV388M8` — checked
+  on a **copy** in the root-only `/Library/PrivilegedHelperTools/warp-killswitch.d/`, which
+  is what actually runs. Checking the bundle's file and then executing it by path would leave
+  a window to swap the bundle (inside admin-writable `/Applications`) in between; nobody but
+  root can touch the copy. It is re-made and re-verified whenever the bundle's file changes
+  (a WARP update, or a swap). If either test fails the helper refuses to run it, logs why
+  once, and `status` shows `REFUSED` with the reason.
+- **`sleepwatcher`**: see the table above.
+
+Check a machine by hand with:
+
+```sh
+stat -f '%Su:%Sg %Sp %N' /usr/local/bin /usr/local/bin/warp-cli /opt/homebrew /opt/homebrew/sbin \
+     /opt/homebrew/sbin/sleepwatcher /Applications "/Applications/Cloudflare WARP.app/Contents/Resources/warp-cli" 2>/dev/null
+sudo warp-killswitch status | grep -E 'warp-cli|helper|policy|sleep'
+```
+
 ## How `heal` decides
 
 1. Killed by you → do nothing.
@@ -66,6 +171,11 @@ timeout wrapper is pure bash (no perl). Plugin backups go to
 
 Every path ends with a notification stating the verified outcome.
 
+Under the **strict** policy steps 4–6 collapse into one: the block is never lifted; a
+dead daemon is purged and restarted, a wedged one is stopped, purged and restarted (not
+disabled), then `connect` and wait ≤ 30 s. Success → notification; failure → exit 4 and
+the watchdog retries after 60 s (not 300 s — the Mac is offline until it works).
+
 ## Install
 
 ```sh
@@ -78,18 +188,21 @@ scripts it generates against the machine it is installing to, and prints any tha
 exist; treat a red line there as a bug to fix, not a warning to skip.
 
 Options: `--user NAME` (menu owner, default `$SUDO_USER` / console user),
-`--no-menu`, `--no-watchdog`, `--no-sleep-hook`, `--uninstall` (rebuilds WARP
-if killed, removes helper, sudoers, both LaunchDaemons, restores the plugin
-backups). Idempotent.
+`--no-menu`, `--no-watchdog`, `--no-sleep-hook`, `--policy open|strict` (default:
+keep the current policy; new installs are `open`), `--uninstall` (resets the policy to
+open, rebuilds WARP if killed, removes helper, sudoers, every LaunchDaemon, restores the
+plugin backups). Idempotent.
 
 Installs: `/Library/PrivilegedHelperTools/warp-killswitch` (with a convenience link at
 `/usr/local/bin/warp-killswitch`), `/etc/sudoers.d/warp-killswitch` (pinned to the menu's
 seven invocations — 4.1 security audit by Claude Fable 5.1),
-`/Library/LaunchDaemons/local.warp-killswitch.{watchdog,sleepwatcher}.plist`,
+`/Library/LaunchDaemons/local.warp-killswitch.{watchdog,policy}.plist` (+ `.sleepwatcher` only with a root-only binary),
 the three on-demand `local.warp-killswitch.do-{down,up,heal}.plist` re-dispatch targets,
 both xbar plugin copies, copied from `components/menubar/security-toggle.5s.sh`
 (pre-existing originals → `~/Documents/SwiftBar/backups/`, once, non-executable). State in
-`/var/db/warp-killswitch/` (`killed` marker, DNS backups, mutex). Logs in
+`/var/db/warp-killswitch/` (`killed` marker, DNS backups, policy); the lock is
+`/var/run/warp-killswitch.lock`; the verified `warp-cli` copy is in
+`/Library/PrivilegedHelperTools/warp-killswitch.d/`. Logs in
 `/var/log/warp-killswitch.log` and `/var/log/warp-watchdog.log`.
 
 ## CLI
@@ -100,10 +213,16 @@ sudo warp-killswitch heal
 sudo warp-killswitch down [--keep-dns]
 sudo warp-killswitch up
 sudo warp-killswitch verify
+sudo warp-killswitch policy [open|strict]
+sudo warp-killswitch enforce          # re-apply the policy now (e.g. after editing strict-allow)
 tail -f /var/log/warp-killswitch.log
 ```
 
 ## Testing — results of the first macOS run (2026‑09‑10)
+
+> The cross-machine regression matrix (T2 Intel / M1 / M2), with the cases this run left
+> open and the 4.3 additions (strict policy, root-execution trust), is in
+> [docs/TESTING.md](../../docs/TESTING.md). The results below are the original single-machine run.
 
 Run in order. Verdicts are from an actual run on MacBookPro16,1 / macOS Tahoe 26.7,
 WARP in tunnel-only mode over MASQUE.
