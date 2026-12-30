@@ -1,0 +1,91 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH NETCHECK 1 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+netcheck \- network and platform security report for this Mac
+.SH SYNOPSIS
+\fBnetcheck\fR
+.SH DESCRIPTION
+\fBnetcheck\fR prints one report on the network and on the protections that macOS
+itself provides. It changes nothing and takes no options. Run it as your normal
+user; it calls \fBsudo\fR(8) for the parts that need root.
+.PP
+Each line of the platform section carries a mark:
+.TP
+green dot
+Checked, and in place.
+.TP
+yellow dot
+Checked, but weakened or not as intended.
+.TP
+red dot
+Checked, and not in place.
+.TP
+yellow circle, \(lqnot verified\(rq
+The check could not run; the line says why. It is not a pass.
+.PP
+The report covers:
+.IP \(bu 2
+the Application Firewall, stealth mode, and \(lqblock all\(rq. Panoptes leaves
+\(lqblock all\(rq off, so its red dot is normal;
+.IP \(bu 2
+the platform: whether Apple still supports this macOS, whether a newer build is
+out, System Integrity Protection, the sealed system volume, code signing, startup
+security, Gatekeeper, FileVault and its recovery key, and OpenCore Legacy Patcher;
+.IP \(bu 2
+listening TCP and UDP ports, marked as local only or exposed to the network. Only
+the ports of your own processes are shown;
+.IP \(bu 2
+Cloudflare WARP, and whether traffic really leaves through it;
+.IP \(bu 2
+DNS: the active resolvers, the servers set on Wi-Fi, the encrypted DNS profiles and
+whether macOS has loaded them, and a test lookup;
+.IP \(bu 2
+the devices on the local network, with the gateway marked;
+.IP \(bu 2
+what the firewall dropped in the last five minutes, and the top sources. If there
+was nothing, the top sources come from the \fBnetwatch\fR(1) log;
+.IP \(bu 2
+whether \fBnetwatch\fR is running;
+.IP \(bu 2
+whether Wi-Fi hides the hardware MAC address;
+.IP \(bu 2
+the addresses of every interface, and your public addresses.
+.PP
+It scans the local network with \fBarp\-scan\fR(1), if installed. With Homebrew that
+asks for your password, because Homebrew\(cqs files are not safe to run as root without
+one. Without \fBarp\-scan\fR it shows what the ARP table already knows.
+.PP
+To answer some of these questions it contacts gdmf.apple.com (Apple\(cqs list of
+releases), www.cloudflare.com and ifconfig.me, and it looks up the owners of public
+addresses with \fBwhois\fR(1).
+.SH FILES
+.TP
+\fI/etc/sudoers.d/panoptes\-netcheck\fR
+Lets \fBnetcheck\fR read the profiles, the recovery key state and the startup security
+without a password. Without it those lines say \(lqnot verified\(rq. Write it again with
+\fB./install.sh \-\-only sudoers\fR.
+.TP
+\fI\(ti/.config/panoptes/dns.conf\fR
+Your own resolver, if you set one: \fBDOH_URL\fR is compared with the profile.
+.TP
+\fI\(ti/.local/share/netwatch/events.log\fR
+The log of \fBnetwatch\fR.
+.TP
+\fI\(ti/.local/share/netwatch/arp.cache\fR
+The ARP table from \fBarp\-cache\-dump\fR(1), used when macOS 27 hides the real one.
+.SH EXAMPLES
+Keep a report, without the colours:
+.PP
+.RS 4
+.EX
+netcheck | sed $\(aqs/\ee\e\e[[0-9;]*m//g\(aq > report.txt
+.EE
+.RE
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBcheckdns\fR(1), \fBnetwatch\fR(1), \fBnettop\fR(1), \fBprobesource\fR(1), \fBwarp\-killswitch\fR(8)

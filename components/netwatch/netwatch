@@ -14,7 +14,7 @@
 #     can only use the BSSID when macOS reveals it (see get_bssid).
 # Relies on:
 #   - macOS Application Firewall with stealth mode + logging enabled
-#   - Log file at /var/log/appfirewall.log
+#   - the unified log (`log stream`), which an administrator account can read
 #   - osascript (built-in) for notifications; terminal-notifier used if present
 
 set -euo pipefail

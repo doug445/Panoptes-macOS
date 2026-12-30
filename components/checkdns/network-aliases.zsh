@@ -18,7 +18,7 @@ function localip {
 }
 alias allips='ifconfig | grep "inet " | grep -v 127.0.0.1'   # all non-loopback local IPs
 alias flushdns='sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder'
-alias checknet='echo "--- DNS CONFIG ---" && scutil --dns | grep nameserver | head -n 5 && echo "\n--- WARP STATUS ---" && warp-cli status && echo "\n--- mDNS STATUS ---" && sudo launchctl list | grep mDNSResponder && echo "\n--- ADGUARD REACHABILITY ---" && ping -c 1 94.140.14.14 &> /dev/null && echo "AdGuard DNS: REACHABLE" || echo "AdGuard DNS: UNREACHABLE"'
+alias checknet='echo "--- DNS CONFIG ---"; scutil --dns | grep nameserver | head -n 5; echo "\n--- WARP STATUS ---"; warp-cli status; echo "\n--- mDNS STATUS ---"; sudo launchctl list | grep mDNSResponder; echo "\n--- ADGUARD REACHABILITY ---"; ping -c 1 94.140.14.14 &> /dev/null && echo "AdGuard DNS: REACHABLE" || echo "AdGuard DNS: UNREACHABLE"'
 
 alias ports='sudo lsof -iTCP -sTCP:LISTEN -n -P'         # all listening TCP ports + owning process
 alias udports='lsof -iUDP -n -P'                         # listening UDP sockets
@@ -87,11 +87,20 @@ watch_conns() {
     watch -n2 "lsof -i -n -P | grep ESTABLISHED"
 }
 
-# Perform a forward DNS lookup (name → IP) and a reverse lookup (IP → name).
-# Uses dscacheutil (macOS DNS cache) with host(1) as fallback.
+# Look a name up (name → addresses) and each address back (address → name). Given an
+# address, only the second. Uses dscacheutil (the system resolver), then host(1).
 resolve() {
     [[ -z "$1" ]] && echo "Usage: resolve <host_or_ip>" && return 1
-    echo "Forward: $(dscacheutil -q host -a name "$1" 2>/dev/null | grep ip_address || \
-                     host "$1" | head -1)"
-    echo "Reverse: $(host "$1" 2>/dev/null | tail -1)"
+    local ip ips
+    if [[ "$1" == *:* || "$1" =~ '^[0-9]+([.][0-9]+){3}$' ]]; then
+        ips="$1"
+    else
+        ips=$(dscacheutil -q host -a name "$1" 2>/dev/null | awk '/^ip(v6)?_address:/{print $2}' | sort -u)
+        [[ -n "$ips" ]] || ips=$(host "$1" 2>/dev/null | awk '/has (IPv6 )?address/{print $NF}')
+        [[ -n "$ips" ]] || { echo "Forward: $1 not found"; return 1; }
+        echo "Forward: ${(j:, :)${(f)ips}}"
+    fi
+    for ip in ${(f)ips}; do
+        echo "Reverse: $(host "$ip" 2>/dev/null | tail -1)"
+    done
 }

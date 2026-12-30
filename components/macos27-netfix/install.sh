@@ -7,6 +7,7 @@
 # Installs:
 #   ~/.local/bin/arp-cache-dump
 #   ~/Library/LaunchAgents/com.netwatch.arpcache.plist   (StartInterval 15)
+#   ~/.local/share/man/man1/arp-cache-dump.1
 #   ~/.local/share/netwatch/kit/{detect,uninstall}.sh    (self-uninstall)
 #
 # Does NOT edit your scripts — it cannot know what is on a given machine.
@@ -49,6 +50,12 @@ mkdir -p "$BIN" "$CACHE_DIR"
 cp "$HERE/lib/arp-cache-dump" "$HELPER"
 chmod 755 "$HELPER"
 echo "  installed $HELPER"
+MAN_PAGE="$HERE/../../man/arp-cache-dump.1"
+if [ -f "$MAN_PAGE" ]; then            # absent when this directory was copied on its own
+    mkdir -p "$HOME/.local/share/man/man1"
+    cp "$MAN_PAGE" "$HOME/.local/share/man/man1/"
+    chmod 644 "$HOME/.local/share/man/man1/arp-cache-dump.1"
+fi
 
 # --- self-uninstall kit ---------------------------------------------------
 # The helper re-runs detect.sh after every macOS/Homebrew update and calls

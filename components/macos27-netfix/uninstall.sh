@@ -23,12 +23,14 @@ HELPER="$HOME/.local/bin/arp-cache-dump"
 DIR="$HOME/.local/share/netwatch"
 CACHE="$DIR/arp.cache"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+MAN_PAGE="$HOME/.local/share/man/man1/arp-cache-dump.1"
 UID_NUM=$(id -u)
 
 echo "== removing macOS 27 ARP-cache workaround =="
 
 [ -f "$PLIST" ]  && { rm -f "$PLIST";  echo "  removed $PLIST"; }
 [ -f "$HELPER" ] && { rm -f "$HELPER"; echo "  removed $HELPER"; }
+[ -f "$MAN_PAGE" ] && { rm -f "$MAN_PAGE"; echo "  removed $MAN_PAGE"; }
 
 # Remove the cache too — a stale file left behind would be served by any
 # consumer whose staleness guard is missing or misconfigured.

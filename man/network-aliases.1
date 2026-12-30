@@ -1,0 +1,131 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH NETWORK\-ALIASES 1 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+network\-aliases, myip, localip, allips, flushdns, checknet, ports, udports, allports, scan, scanfast, scanfull, scanping, pingg, ping1, tracert, speedtest, netstats, netinfo, port_check, port_range, watch_conns, resolve \- short network commands for zsh
+.SH SYNOPSIS
+\fBmyip\fR | \fBlocalip\fR | \fBallips\fR | \fBnetinfo\fR | \fBchecknet\fR
+.br
+\fBports\fR | \fBudports\fR | \fBallports\fR | \fBwatch_conns\fR | \fBnetstats\fR
+.br
+\fBresolve\fR \fIhost\fR|\fIaddress\fR
+.br
+\fBflushdns\fR
+.br
+\fBport_check\fR \fIhost port\fR
+.br
+\fBport_range\fR \fIhost first last\fR
+.br
+\fBscan\fR | \fBscanfast\fR | \fBscanfull\fR | \fBscanping\fR \fItarget\fR
+.br
+\fBpingg\fR | \fBping1\fR \fIhost\fR | \fBtracert\fR \fIhost\fR | \fBspeedtest\fR
+.SH DESCRIPTION
+Panoptes adds these aliases and functions to \fBzsh\fR(1). They work in a terminal that
+has read \fI\(ti/.zshrc\fR, not in scripts. What you type after an alias is passed on to
+the command behind it.
+.SS Addresses and status
+.TP
+\fBmyip\fR
+Your public address, provider and rough location, from ipinfo.io.
+.TP
+\fBlocalip\fR
+This Mac\(cqs address on the local network, not that of a VPN.
+.TP
+\fBallips\fR
+Every IPv4 address of this Mac.
+.TP
+\fBnetinfo\fR
+Interfaces, routing table and DNS servers.
+.TP
+\fBchecknet\fR
+DNS servers, WARP, mDNSResponder, and whether AdGuard answers a ping. Uses
+\fBsudo\fR(8).
+.SS DNS
+.TP
+\fBflushdns\fR
+Empty the DNS cache. Uses \fBsudo\fR.
+.TP
+\fBresolve\fR \fIhost\fR|\fIaddress\fR
+Look up the addresses of a host, and the name of each. Given an address, look up its
+name.
+.SS Connections on this Mac
+.TP
+\fBports\fR
+Listening TCP ports of every user, with the process. Uses \fBsudo\fR.
+.TP
+\fBudports\fR
+UDP sockets of your own processes.
+.TP
+\fBallports\fR
+All connections of your own processes.
+.TP
+\fBwatch_conns\fR
+Established connections, every two seconds. Needs \fBwatch\fR(1).
+.TP
+\fBnetstats\fR
+Statistics for each protocol: \fBnetstat \-s\fR.
+.SS Other hosts
+.TP
+\fBport_check\fR \fIhost port\fR
+Say whether a TCP port is open. Waits up to three seconds.
+.TP
+\fBport_range\fR \fIhost first last\fR
+Try each TCP port in a range and list the open ones.
+.TP
+\fBscan\fR \fItarget\fR
+Common ports, with service versions: \fBnmap \-sV\fR.
+.TP
+\fBscanfast\fR \fItarget\fR
+The 100 most common ports: \fBnmap \-T4 \-F\fR.
+.TP
+\fBscanfull\fR \fItarget\fR
+Every TCP port: \fBnmap \-T4 \-p\-\fR.
+.TP
+\fBscanping\fR \fInetwork\fR
+Which hosts are up: \fBnmap \-sn\fR.
+.TP
+\fBpingg\fR
+Five pings to 8.8.8.8.
+.TP
+\fBping1\fR \fIhost\fR
+One ping.
+.TP
+\fBtracert\fR \fIhost\fR
+\fBtraceroute\fR(8), under its Windows name.
+.TP
+\fBspeedtest\fR
+Measure the connection with \fBspeedtest\-go\fR or \fBspeedtest\-cli\fR, whichever is
+installed.
+.SS Changed commands
+Two system commands get a default. Put a backslash in front to get the original, as in
+\fB\earp \-d\fR \fIhost\fR.
+.TP
+\fBarp\fR
+\fBarp \-a\fR: show the ARP table.
+.TP
+\fBroute\fR
+\fBnetstat \-rn\fR: show the routing table.
+.SH FILES
+.TP
+\fI\(ti/.config/panoptes/network\-aliases.zsh\fR
+The definitions. The installer replaces this file, so put your own versions in
+\fI\(ti/.zshrc\fR, below the Panoptes block.
+.SH EXAMPLES
+Find the hosts on a network, then look at one:
+.PP
+.RS 4
+.EX
+scanping 192.168.1.0/24
+scan 192.168.1.20
+port_check 192.168.1.20 22
+.EE
+.RE
+.SH CAUTION
+Scan only systems that you own or have permission to test.
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBcheckdns\fR(1), \fBnetcheck\fR(1), \fBnmap\fR(1), \fBlsof\fR(8), \fBarp\fR(8), \fBroute\fR(8)

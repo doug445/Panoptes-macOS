@@ -14,7 +14,7 @@
 # sudoers; resets the failure policy to open so no strict block survives the helper;
 # rebuilds WARP first if it is killed; restores the pre-killswitch menu plugin), the
 # macOS 27 ARP-cache agent, the netwatch LaunchAgent, netwatch / nettop / netcheck /
-# probesource from ~/.local/bin, the suite's sudoers rules and the ~/.zshrc source block.
+# probesource from ~/.local/bin, all man pages, the suite's sudoers rules and the ~/.zshrc source block.
 #
 # Left alone by default, because removing them could cut you off or is yours to decide:
 # DNS server settings, the Application Firewall, WARP itself, Homebrew/MacPorts and
@@ -25,6 +25,8 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 C="$HERE/components"
+# shellcheck source=lib/common.sh
+. "$HERE/lib/common.sh"
 FULL=0
 case "${1:-}" in
     --full) FULL=1 ;;
@@ -55,6 +57,7 @@ echo "== netwatch / netcheck / probesource"
 launchctl bootout "gui/$(id -u)/com.netwatch" 2>/dev/null
 /bin/rm -f "$HOME/Library/LaunchAgents/com.netwatch.plist"
 for b in netwatch nettop netcheck probesource; do /bin/rm -f "$HOME/.local/bin/$b"; done
+man_drop "$HOME/.local/share/man" netwatch nettop netcheck probesource checkdns network-aliases
 
 echo "== sudoers"
 sudo /bin/rm -f /etc/sudoers.d/panoptes-dns /etc/sudoers.d/panoptes-netcheck \

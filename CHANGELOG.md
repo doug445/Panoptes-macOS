@@ -3,6 +3,36 @@
 All notable changes to Panoptes-macOS (macOS-SecureNetwork-Suite until 4.1) are recorded here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [4.4.0] — 2026-12-30 — man pages for every command
+
+### Added
+- **Man pages for every command**, in `man/`: `netcheck`, `netwatch`, `nettop`,
+  `probesource`, `checkdns`, `security-toggle`, `arp-cache-dump`, `network-aliases` (section
+  1) and `warp-killswitch` (section 8). They give the options, exit statuses, files and
+  examples. `man myip`, `man port_check` and the other zsh shortcuts lead to
+  `network-aliases(1)`; `arp` and `route` keep the system's own pages.
+- **`install.sh` installs each page with its command**, in `~/.local/share/man`, and
+  `uninstall.sh` removes it. The component installers do the same on their own.
+- `tests/man-test.sh` (a command without a page, or an option its page does not name, fails
+  the build), `tests/tools-test.sh` (one check for each bug below), and a macOS CI job.
+
+### Fixed
+- **`warp-killswitch down` ignored unknown options**, so a mistyped `--keep-dns` switched
+  every network service to DHCP DNS. It now stops with exit status 2 before changing anything.
+- **`install.sh --only` without a list installed everything.** `--only` and `--skip` now
+  require one.
+- **`netcheck` stopped at the DNS section when DNS was down**, without a word and without the
+  rest of the report. Other checks could end it the same way, for example when no program
+  listens on a TCP port. If it ever stops early now, it says where.
+- **`netcheck` said that netwatch was running when only the ARP-cache agent was.**
+- **`nettop` never showed a host name**, only the address again.
+- `probesource`: the per-process test ran the suite's own `nettop` instead of Apple's, and
+  several tests printed nothing where they should say that nothing was found.
+- `resolve` printed a line of the forward answer as "Reverse". It now looks up every address.
+- `checknet` reported AdGuard as unreachable when any earlier step failed, for example
+  without WARP.
+- README: the alias is `route`, not `routes`.
+
 ## [4.3.0] — 2026-11-29 — review fixes: root-execution trust, fail-closed policy, honest reporting
 
 Fixes from an external review of 4.2.1. probesource is unchanged (the review's

@@ -1,0 +1,102 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH NETWATCH 1 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+netwatch \- watch for network probes and gateway changes, and notify
+.SH SYNOPSIS
+\fBnetwatch\fR
+.SH DESCRIPTION
+\fBnetwatch\fR follows the macOS log for connections that the Application Firewall
+dropped in stealth mode, checks every ten seconds that the gateway is still the same
+device, and sends notifications. It runs until you stop it and takes no options.
+.PP
+The installer starts it at login as the launch agent \fBcom.netwatch\fR, so you
+normally do not run it yourself. A second copy would log and report everything twice.
+.PP
+It sees only what the Application Firewall logs. Traffic that is allowed, or that
+another firewall drops first, never reaches it: no alert does not mean no scan.
+.SS Notifications
+.TP
+Port Scan Detected
+At least five blocked attempts from one source within a minute, on three or more
+ports.
+.TP
+Probe Burst
+The same, on one or two ports. Often a program that keeps trying.
+.TP
+Gateway Identity Changed!
+The MAC address or the IPv6 link-local address of the gateway changed on the same
+network. Someone may be reading your traffic; a new router looks the same. It comes
+once: after that, the new address counts as the right one. The log keeps both.
+.TP
+New Network Identity
+You joined another network. It says what was recorded, and whether the access
+point\(cqs address (BSSID) could be read.
+.TP
+Gateway check unavailable
+Nothing that identifies the gateway could be read, so a change on this network would
+not be noticed.
+.TP
+Degraded
+The ARP cache is out of date, so MAC addresses are not being checked. At most once
+an hour.
+.TP
+NetWatch Summary
+Every five minutes, if anything was blocked.
+.TP
+NetWatch Active
+It has started. If this keeps coming back, look for \fBFATAL\fR in the log.
+.PP
+Device discovery (mDNS, SSDP, NetBIOS and the like) is ignored. A move to another
+access point of the same network is logged, but not notified.
+.SH FILES
+.TP
+\fI\(ti/.local/share/netwatch/events.log\fR
+Every drop and alert. It grows without limit. \fBnettop\fR(1), \fBnetcheck\fR(1) and
+\fBprobesource\fR(1) read it.
+.TP
+\fI\(ti/.local/share/netwatch/net_identity\fR, \fI\(ti/.local/share/netwatch/current_ssid\fR
+What it knows about the current network. Delete \fInet_identity\fR to start afresh.
+.TP
+\fI\(ti/.local/share/netwatch/arp.cache\fR
+The ARP table from \fBarp\-cache\-dump\fR(1), used when macOS 27 hides the real one.
+.TP
+\fI\(ti/Library/LaunchAgents/com.netwatch.plist\fR
+The launch agent.
+.SH EXAMPLES
+Restart it:
+.PP
+.RS 4
+.EX
+launchctl kickstart \-k gui/$(id \-u)/com.netwatch
+.EE
+.RE
+.PP
+Stop it until the next login:
+.PP
+.RS 4
+.EX
+launchctl bootout gui/$(id \-u)/com.netwatch
+.EE
+.RE
+.PP
+See the alerts:
+.PP
+.RS 4
+.EX
+grep ALERT \(ti/.local/share/netwatch/events.log
+.EE
+.RE
+.SH NOTES
+The firewall must be on, with stealth mode. \fB./install.sh \-\-only firewall\fR sets
+both.
+.PP
+macOS hides the BSSID from programs without Location access. To show it to all of
+them, run \fBsudo ipconfig setverbose 1\fR.
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBnettop\fR(1), \fBnetcheck\fR(1), \fBprobesource\fR(1), \fBarp\-cache\-dump\fR(1), \fBlog\fR(1), \fBlaunchctl\fR(1)

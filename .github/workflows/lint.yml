@@ -123,15 +123,27 @@ jobs:
           fi
           echo "clean"
 
+  macos:
+    name: man pages and tools (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — pinned to a commit, not a movable tag (4.1 CVE/supply-chain scrub)
+      - name: Install bash 4+ (the tools need it)
+        run: brew list bash >/dev/null 2>&1 || brew install bash
+      - name: A page for every command, installed and removed
+        run: bash tests/man-test.sh
+      - name: Bugs that must not come back
+        run: bash tests/tools-test.sh
+
   license:
     name: license headers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — pinned to a commit, not a movable tag (4.1 CVE/supply-chain scrub)
-      - name: Every tool carries an SPDX MIT header
+      - name: Every tool and man page carries an SPDX MIT header
         run: |
           missing=0
-          for f in install.sh uninstall.sh lib/common.sh lib/pkg.sh $(find components tests -type f ! -name '*.md' ! -name '*.plist.in' ! -name '*.mobileconfig*' ! -name '*.js*' ! -name '*.log'); do
+          for f in install.sh uninstall.sh lib/common.sh lib/pkg.sh man/* $(find components tests -type f ! -name '*.md' ! -name '*.plist.in' ! -name '*.mobileconfig*' ! -name '*.js*' ! -name '*.log'); do
             [ -f "$f" ] || continue
             if ! grep -q 'SPDX-License-Identifier: MIT' "$f"; then
               echo "MISSING LICENSE: $f"

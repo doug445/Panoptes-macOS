@@ -1,0 +1,100 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH SECURITY\-TOGGLE 1 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+security\-toggle \- menu bar switches for WARP, AdGuard DNS and ProtonVPN
+.SH SYNOPSIS
+\fBsecurity\-toggle.5s.sh\fR [\fIaction\fR]
+.SH DESCRIPTION
+\fBsecurity\-toggle\fR is a plugin for xbar. It puts an icon in the menu bar that shows
+which tunnel and which DNS are in use, and a menu to switch them. xbar runs it every
+five seconds; it is not in your \fBPATH\fR.
+.SS The icon
+The left half is the tunnel:
+.TP
+shield
+Cloudflare WARP is connected.
+.TP
+purple circle
+ProtonVPN is connected, and WARP is parked.
+.TP
+skull
+You took WARP down. The right half is red.
+.TP
+open padlock
+No tunnel.
+.PP
+The right half is DNS: blue for AdGuard, black for the fallback servers or those of the
+network.
+.SS The menu
+.TP
+Connect, Disconnect (WARP)
+Switch the tunnel. Refused while ProtonVPN is connected.
+.TP
+Last Resort: Tear Down
+\fBwarp\-killswitch down\fR: for when there is no internet, or a sign-in page does not
+appear.
+.TP
+Rebuild WARP + AdGuard DNS
+\fBwarp\-killswitch up\fR, then AdGuard DNS.
+.TP
+Heal now
+\fBwarp\-killswitch heal\fR: find out what is wrong and repair it.
+.TP
+Status
+\fBwarp\-killswitch status\fR in a window.
+.TP
+Enable, Disable (AdGuard DNS)
+Set the DNS servers of Wi-Fi and iPhone USB to AdGuard with the fallbacks, or to the
+fallbacks alone.
+.TP
+Connect, Disconnect (ProtonVPN)
+WARP and ProtonVPN cannot run together, so \fBConnect\fR parks WARP first and
+\fBDisconnect\fR brings it back. Refused when the failure policy is \fBstrict\fR.
+.PP
+ProtonVPN connects only when its own app asks, so the menu presses the button in the
+app. For that, xbar needs System Settings > Privacy & Security > Accessibility.
+.SS Actions
+The menu calls the plugin with one of these. You can do the same from a script:
+.PP
+\fBwarp_on\fR, \fBwarp_off\fR, \fBdns_on\fR, \fBdns_off\fR, \fBproton_on\fR, \fBproton_off\fR,
+\fBkillswitch_down\fR, \fBkillswitch_up\fR, \fBkillswitch_heal\fR, \fBkillswitch_status\fR,
+\fBopen_accessibility\fR
+.PP
+Without one it prints the menu. An action always ends with exit status 0; a
+notification or the icon shows the result.
+.SH ENVIRONMENT
+.TP
+\fBPANOPTES_PROTON_ID\fR
+The ID of the ProtonVPN service, if it is not found by itself. See
+\fBscutil \-\-nc list\fR.
+.SH FILES
+.TP
+\fI\(ti/Library/Application Support/xbar/plugins/security\-toggle.5s.sh\fR
+The plugin. Keep no copies in this directory: xbar would run them too.
+.TP
+\fI\(ti/.config/panoptes/dns.conf\fR
+Your own settings: \fBFALLBACK1\fR and \fBFALLBACK2\fR are the fallback servers. After a
+change, run \fB./install.sh \-\-only dns,sudoers\fR.
+.TP
+\fI/etc/sudoers.d/panoptes\-dns\fR, \fI/etc/sudoers.d/warp\-killswitch\fR
+The commands that the menu may run without a password.
+.TP
+\fI\(ti/.local/state/panoptes/warp\-parked\-for\-protonvpn\fR
+Exists while WARP is parked.
+.SH EXAMPLES
+Switch AdGuard on from a script:
+.PP
+.RS 4
+.EX
+cd "$HOME/Library/Application Support/xbar/plugins"
+\&./security\-toggle.5s.sh dns_on
+.EE
+.RE
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBwarp\-killswitch\fR(8), \fBcheckdns\fR(1), \fBnetworksetup\fR(8), \fBscutil\fR(8)
