@@ -46,6 +46,12 @@ run "$B4" components/netcheck/netcheck >"$tmp/out" 2>"$tmp/err" || bad "netcheck
 grep -q 'Public IP' "$tmp/out" || bad "netcheck stops before the end when DNS is down"
 grep -A1 'NETWATCH MONITOR' "$tmp/out" | grep -q 'Not running' || bad "netcheck takes com.netwatch.arpcache for netwatch"
 
+# ...and so did any other command that failed, such as lsof when nothing listens
+for c in lsof networksetup scutil arp route ifconfig nvram csrutil diskutil spctl fdesetup profiles plutil \
+         sysctl ioreg warp-cli arp-scan dscacheutil host; do stub "$c" 'exit 1'; done
+run "$B4" components/netcheck/netcheck >"$tmp/out" 2>"$tmp/err" || bad "netcheck fails when its commands do: $(cat "$tmp/err")"
+grep -q 'Public IP' "$tmp/out" || bad "netcheck stops before the end when its commands fail"
+
 # probesource: its nettop test ran the suite's own nettop, which comes first on PATH
 grep -q 'sudo -n /usr/bin/nettop ' components/probesource/probesource || bad "probesource does not call Apple's nettop by path"
 

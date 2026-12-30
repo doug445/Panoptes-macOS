@@ -274,7 +274,7 @@ fi
 section "LISTENING PORTS"
 if command -v lsof &>/dev/null; then
     {
-        lsof -iTCP -sTCP:LISTEN -nP 2>/dev/null
+        lsof -iTCP -sTCP:LISTEN -nP 2>/dev/null || true         # exits 1 when nothing listens
         lsof -iUDP -nP 2>/dev/null | grep -vF -- "->" || true   # no UDP sockets is not an error
     } | awk 'NR>1 && !/^COMMAND/' | while read -r cmd _pid _user _fd _type _dev _sz _prot addr _rest; do
         host="${addr%:*}"
@@ -555,7 +555,7 @@ fi
 # IP addresses — macOS equivalent of `ip --brief addr`
 section "IP ADDRESSES"
 echo -e "  ${BOLD}Interface        State  Address${NC}"
-ifconfig -lu 2>/dev/null | tr ' ' '\n' | while read -r iface; do
+{ ifconfig -lu 2>/dev/null || true; } | tr ' ' '\n' | while read -r iface; do
     addr=$(ifconfig "$iface" 2>/dev/null | awk '/inet / && !/127.0.0.1/{print $2}' || true)
     addr6=$(ifconfig "$iface" 2>/dev/null | awk '/inet6/ && !/fe80/{print $2}' | head -1 || true)
     [[ -z "$addr" && -z "$addr6" ]] && continue
