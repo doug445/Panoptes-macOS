@@ -1112,6 +1112,13 @@ sleepwatcher_run() {
     exit 0      # clean exit: the plist only restarts on failure, so this stays down
 }
 
+# An unknown option stops here, before anything changes: ignored, a mistyped --keep-dns
+# would switch every network service to DHCP DNS.
+if [ "${1:-}" = down ]; then
+    for a in "${@:2}"; do
+        case "$a" in --keep-dns|--fast) ;; *) echo "unknown option for down: $a (--keep-dns, --fast) - nothing was changed" >&2; exit 2 ;; esac
+    done
+fi
 # Mutating commands from a tainted caller go through launchd (see above).
 # WK_DISPATCHED=1 marks the launchd-side run so it cannot loop.
 if [ -z "${WK_DISPATCHED:-}" ]; then

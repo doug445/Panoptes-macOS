@@ -273,7 +273,7 @@ section "LISTENING PORTS"
 if command -v lsof &>/dev/null; then
     {
         lsof -iTCP -sTCP:LISTEN -nP 2>/dev/null
-        lsof -iUDP -nP 2>/dev/null | grep -vF -- "->"
+        lsof -iUDP -nP 2>/dev/null | grep -vF -- "->" || true   # no UDP sockets is not an error
     } | awk 'NR>1 && !/^COMMAND/' | while read -r cmd _pid _user _fd _type _dev _sz _prot addr _rest; do
         host="${addr%:*}"
         if [[ "$host" == "127.0.0.1" ]] || [[ "$host" == "[::1]" ]] || [[ "$host" == "localhost" ]]; then
@@ -325,7 +325,7 @@ scutil --dns 2>/dev/null | awk '/^resolver #1/,/^$/' | grep -E "nameserver|searc
 if [[ -n "$wifi_iface" ]]; then
     echo ""
     echo -e "  ${BOLD}Wi-Fi service DNS override:${NC}"
-    wifi_dns=$(networksetup -getdnsservers Wi-Fi 2>/dev/null)
+    wifi_dns=$(networksetup -getdnsservers Wi-Fi 2>/dev/null || true)   # fails if the service was renamed
     if [[ "$wifi_dns" == *"There aren't any DNS Servers set"* ]]; then
         echo -e "    ${YELLOW}(none — using DHCP-provided DNS)${NC}"
     else
@@ -409,7 +409,7 @@ fi
 echo ""
 echo -e "  ${BOLD}Resolution test:${NC}"
 if command -v dig &>/dev/null; then
-    dig_result=$(dig +short +time=2 +tries=1 cloudflare.com 2>/dev/null | head -1)
+    dig_result=$(dig +short +time=2 +tries=1 cloudflare.com 2>/dev/null | grep -v '^;' | head -1 || true)   # dig exits 9 when DNS is down
     [[ -n "$dig_result" ]] && echo -e "    cloudflare.com → ${GREEN}${dig_result}${NC}" \
                            || echo -e "    ${RED}dig failed${NC}"
 fi
@@ -507,7 +507,8 @@ fi
 
 # NetWatch service
 section "NETWATCH MONITOR"
-if launchctl list 2>/dev/null | grep -q "com.netwatch"; then
+# The exact label: the ARP-cache agent is com.netwatch.arpcache and must not count as netwatch.
+if launchctl print "gui/$(id -u)/com.netwatch" 2>/dev/null | grep "state = running" >/dev/null; then
     echo -e "  ${GREEN}Running${NC} (launchd)"
     if [[ -f "${HOME}/.local/share/netwatch/events.log" ]]; then
         events=$(wc -l < "${HOME}/.local/share/netwatch/events.log")
@@ -515,7 +516,7 @@ if launchctl list 2>/dev/null | grep -q "com.netwatch"; then
         tail -3 "${HOME}/.local/share/netwatch/events.log" | sed 's/^/  /'
     fi
 else
-    echo -e "  ${RED}Not loaded${NC} — load with: launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/com.netwatch.plist"
+    echo -e "  ${RED}Not running${NC} — if it is not loaded: launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/com.netwatch.plist"
 fi
 
 # Wi-Fi MAC randomization
@@ -543,7 +544,7 @@ if [[ -n "$wifi_iface" ]]; then
     fi
 
     # Current SSID (since MAC randomization is per-network)
-    current_ssid=$(networksetup -getairportnetwork "$wifi_iface" 2>/dev/null | sed -n 's/^Current Wi-Fi Network: //p')
+    current_ssid=$(networksetup -getairportnetwork "$wifi_iface" 2>/dev/null | sed -n 's/^Current Wi-Fi Network: //p' || true)
     [[ -n "$current_ssid" ]] && echo -e "  Network: ${current_ssid}"
 else
     echo -e "  ${YELLOW}Wi-Fi interface not detected${NC}"

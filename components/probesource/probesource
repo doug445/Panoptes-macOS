@@ -787,7 +787,7 @@ t_nping_storm() {
 # macOS uses pf instead of Linux conntrack/ipset.
 t_conntrack() {
     log_section "PF STATE TABLE" bash -c "
-        sudo -n pfctl -s states 2>/dev/null | grep -F '$1' | head -50 \
+        sudo -n pfctl -s states 2>/dev/null | grep -F '$1' | head -50 | grep . \
             || echo 'no matching pf state entries (pf off, or none match)'
     "
 }
@@ -833,7 +833,7 @@ t_reach() {
         scutil -r '$1' 2>/dev/null || echo 'unknown'
         echo
         echo '── dscacheutil (cached host record) ──'
-        dscacheutil -q host -a ip_address '$1' 2>/dev/null | grep -v '^\$' | head -12 \
+        dscacheutil -q host -a ip_address '$1' 2>/dev/null | grep -v '^\$' | head -12 | grep . \
             || echo 'nothing cached'
     "
 }
@@ -856,7 +856,7 @@ t_bonjour() {
         echo '── reverse mDNS (PTR) for target ──'
         rev=\$(echo '$1' | awk -F. '{print \$4\".\"\$3\".\"\$2\".\"\$1}')
         timeout $secs dns-sd -Q \"\${rev}.in-addr.arpa.\" PTR 2>/dev/null \
-            | awk 'NR>2 {print}' | head -8 || echo '(no reverse mDNS record)'
+            | awk 'NR>2 {print}' | head -8 | grep . || echo '(no reverse mDNS record)'
     "
 }
 
@@ -898,12 +898,13 @@ t_pfrules() {
     "
 }
 
-# Per-process live connection snapshot (macOS nettop). Attributes any live
+# Per-process live connection snapshot (Apple's nettop, by path: the suite installs a
+# different nettop, which comes first on PATH). Attributes any live
 # socket to the target back to the owning local process, with byte counters —
 # a one-shot sample (-l 1), no DNS (-n).
 t_nettop() {
     log_section "NETTOP per-process snapshot" bash -c "
-        sudo -n nettop -P -n -x -l 1 2>/dev/null | grep -F '$1' | head -20 \
+        sudo -n /usr/bin/nettop -P -n -x -l 1 2>/dev/null | grep -F '$1' | head -20 | grep . \
             || echo 'no live sockets to target (or nettop unavailable)'
     "
 }
@@ -1011,7 +1012,7 @@ TACTICS=(
     "ppcap|pktap process-attributed capture (macOS)|t_ppcap|P|tcpdump"
     "pflog|pf log live capture (macOS)|t_pflog|P|tcpdump"
     "pfrules|pf rules referencing target (macOS)|t_pfrules|P|pfctl"
-    "nettop|nettop per-process snapshot (macOS)|t_nettop|P|nettop"
+    "nettop|nettop per-process snapshot (macOS)|t_nettop|P|/usr/bin/nettop"
     "ping|ICMP ping (4)|t_ping|A|"
     "trace|mtr / traceroute|t_trace|A|"
     "nq|nmap quick (-F -sV)|t_nmap_quick|A|nmap"

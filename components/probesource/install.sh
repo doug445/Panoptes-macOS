@@ -57,7 +57,7 @@ DO_UNINSTALL=0
 DO_COPY=1        # copy the probesource script onto PATH
 DO_DEPS=auto     # auto: prompt when interactive; 1: force; 0: skip
 
-usage() { sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -157,6 +157,11 @@ report_platform() {
 }
 
 DEST="$DEST_DIR/$BIN"
+# The man page goes where man(1) looks for a command in DEST_DIR: ../share/man of a
+# directory named bin. For any other --prefix there is no such place, so no page.
+MAN_SRC="$SRC_DIR/../../man/$BIN.1"
+MAN_DEST=""
+[[ "$DEST_DIR" == */bin ]] && MAN_DEST="${DEST_DIR%/bin}/share/man/man1/$BIN.1"
 # Use sudo automatically when the target dir isn't writable by us.
 [[ "$USE_SUDO" == 1 || ( -e "$DEST_DIR" && ! -w "$DEST_DIR" ) ]] && USE_SUDO=1
 run() { if [[ "$USE_SUDO" == 1 ]]; then sudo "$@"; else "$@"; fi; }
@@ -168,6 +173,7 @@ if [[ "$DO_UNINSTALL" == 1 ]]; then
     else
         echo "Nothing to remove at $DEST"
     fi
+    [[ -n "$MAN_DEST" && -e "$MAN_DEST" ]] && run rm -f "$MAN_DEST" && echo "Removed $MAN_DEST"
     echo "(State under ~/.local/share/probesource was left intact.)"
     if [[ "$PKG_MGR" == macports ]]; then
         echo "(MacPorts ports installed for probesource were left intact.)"
@@ -186,6 +192,13 @@ if [[ "$DO_COPY" == 1 ]]; then
     run cp -f "$SRC" "$DEST"  || { echo "Install failed." >&2; exit 1; }
     run chmod 755 "$DEST"
     echo "Installed: $DEST"
+    if [[ -n "$MAN_DEST" && -r "$MAN_SRC" ]]; then
+        if run mkdir -p "${MAN_DEST%/*}" && run cp -f "$MAN_SRC" "$MAN_DEST" && run chmod 644 "$MAN_DEST"; then
+            echo "Installed: $MAN_DEST"
+        else
+            echo "Could not install the man page at $MAN_DEST" >&2
+        fi
+    fi
 
     # PATH sanity check — warn (don't edit shell rc files behind the user's back).
     case ":$PATH:" in

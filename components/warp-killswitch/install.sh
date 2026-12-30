@@ -33,6 +33,7 @@
 #                                                       the watchdog detects wake natively.
 #   ~/Library/Application Support/xbar/plugins/security-toggle.5s.sh
 #   ~/Documents/SwiftBar/security-toggle.5s.sh          the menu (copied from components/menubar/)
+#   ~/.local/share/man/man{1,8}/                        man pages: security-toggle(1), warp-killswitch(8)
 #   /var/db/warp-killswitch/                            state (killed marker, DNS backups)
 #   /var/log/warp-killswitch.log                        everything the helper does
 #
@@ -138,6 +139,13 @@ HELPER_SRC="$SELF_DIR/warp-killswitch"
 # to a path the user controls follows a planted symlink (cp/mv/install dereference the
 # destination) and would overwrite whatever it points at — a classic path to root.
 as_user() { /usr/bin/sudo -n -u "$TARGET_USER" "$@"; }
+# Man pages go to the menu owner's home, written as that user like everything else there.
+MAN_SRC="$SELF_DIR/../../man"
+put_man() {   # put_man NAME SECTION
+    as_user /bin/mkdir -p "$MAN_DIR/man$2" \
+        && as_user /usr/bin/install -m 0644 "$MAN_SRC/$1.$2" "$MAN_DIR/man$2/$1.$2" \
+        && grn "installed $MAN_DIR/man$2/$1.$2" || ylw "  could not install the man page $1($2)"
+}
 SUDOERS=/etc/sudoers.d/warp-killswitch
 WARP_PLIST=/Library/LaunchDaemons/com.cloudflare.1dot1dot1dot1.macos.warp.daemon.plist
 STATE_DIR=/var/db/warp-killswitch
@@ -172,6 +180,7 @@ id "$TARGET_USER" >/dev/null 2>&1 || die "user '$TARGET_USER' does not exist."
 USER_HOME=$(/usr/bin/dscl . -read /Users/"$TARGET_USER" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}')
 [ -n "$USER_HOME" ] || USER_HOME="/Users/$TARGET_USER"
 [ -d "$USER_HOME" ] || die "cannot resolve home for $TARGET_USER."
+MAN_DIR="$USER_HOME/.local/share/man"
 
 # The menu plugin is maintained ONCE, in components/menubar/, and copied to both
 # xbar locations (the active plugin and the ~/Documents/SwiftBar reference copy).
@@ -225,6 +234,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
         $RM -f "$p"
     done
     $RM -f "$HELPER_LINK" "$HELPER" "$SUDOERS"
+    as_user $RM -f "$MAN_DIR/man8/warp-killswitch.8" "$MAN_DIR/man1/security-toggle.1"
     $RM -rf "$HELPER.d" /var/run/warp-killswitch.lock /var/run/warp-killswitch.lock.d* "$STATE_DIR/lock.d"   # verified warp-cli copy; the mutex (and pre-release forms)
     BACKUP_DIR="$USER_HOME/Documents/SwiftBar/backups"
     for tag in active source; do
@@ -283,6 +293,8 @@ if [ -d /usr/local/bin ]; then
     [ -f "$HELPER_LINK" ] && [ ! -L "$HELPER_LINK" ] && ylw "  replaced the pre-4.1 helper copy at $HELPER_LINK with a link"
     $RM -f "$HELPER_LINK"; /bin/ln -s "$HELPER" "$HELPER_LINK"
 fi
+
+put_man warp-killswitch 8
 
 # ---- 2. sudoers -------------------------------------------------------------
 # Pinned to the exact invocations the menu makes. Anything else (watchdog, purge,
@@ -463,6 +475,7 @@ write_plugin() {
 if [ "$DO_MENU" -eq 1 ]; then
     { [ -e "$PLUGIN_ACTIVE" ] || [ -d "$(dirname "$PLUGIN_ACTIVE")" ]; } && write_plugin "$PLUGIN_ACTIVE" active
     { [ -e "$PLUGIN_SOURCE" ] || [ -d "$(dirname "$PLUGIN_SOURCE")" ]; } && write_plugin "$PLUGIN_SOURCE" source
+    put_man security-toggle 1
     as_user /usr/bin/open -g 'xbar://app/refreshAllPlugins' >/dev/null 2>&1 || true
 else
     ylw "menu skipped (--no-menu)"

@@ -1,0 +1,186 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH WARP\-KILLSWITCH 8 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+warp\-killswitch \- take Cloudflare WARP down, rebuild it, and repair a dead tunnel
+.SH SYNOPSIS
+\fBsudo warp\-killswitch down\fR [\fB\-\-keep\-dns\fR] [\fB\-\-fast\fR]
+.br
+\fBsudo warp\-killswitch up\fR
+.br
+\fBsudo warp\-killswitch heal\fR
+.br
+\fBsudo warp\-killswitch status\fR | \fBstate\fR | \fBverify\fR
+.br
+\fBsudo warp\-killswitch policy\fR [\fBopen\fR | \fBstrict\fR]
+.br
+\fBsudo warp\-killswitch enforce\fR | \fBpurge\fR | \fBwatchdog\fR
+.SH DESCRIPTION
+While it is connected, Cloudflare WARP loads a firewall that drops everything
+outside the tunnel. If its daemon hangs or dies, that firewall can stay behind
+and the Mac has no internet. \fBwarp\-killswitch\fR removes all of it, proves that the
+internet works again, and brings WARP back when you want it.
+.PP
+It touches only WARP\(cqs own daemon, firewall rules and routes, the DNS servers of your
+network services, and its own firewall rules under the \fBstrict\fR policy. ProtonVPN and
+the Application Firewall are left alone. If there is still no internet after WARP is
+gone, it also turns the network service off and on.
+.PP
+The menu bar plugin \fBsecurity\-toggle\fR(1) offers the everyday commands.
+.SH COMMANDS
+.SS Everyday
+.TP
+\fBdown\fR [\fB\-\-keep\-dns\fR] [\fB\-\-fast\fR]
+Tear WARP down. Disconnect, stop and disable the daemon so that it stays off
+after a restart, remove everything it left behind, and let every network service use
+the DNS servers of its network, so that a sign-in page can appear. Then test the
+internet, and if it is still down, try harder before giving up.
+.IP
+\fB\-\-keep\-dns\fR leaves DNS as it is. \fB\-\-fast\fR skips the polite disconnect, for a
+daemon that hangs.
+.TP
+\fBup\fR
+Rebuild WARP. Put the DNS servers back exactly as they were, start the daemon,
+connect, and wait up to 35 seconds for a tunnel that works. If there is none, leave
+WARP cleanly disconnected.
+.TP
+\fBheal\fR
+Find out what is wrong and repair it. It tells apart a link that is down, a
+problem upstream, leftovers of a dead daemon, a hung daemon and a captive
+portal, and does nothing when all is well, or when you took WARP down yourself.
+.IP
+If the daemon hangs, \fBheal\fR runs \fBdown \-\-keep\-dns \-\-fast\fR: WARP then stays off,
+also after a restart, and your traffic goes outside the tunnel until you run \fBup\fR.
+A notification says so. The watchdog does the same. The \fBstrict\fR policy changes this.
+.SS Looking
+.TP
+\fBstatus\fR
+One screen: kill-switch, daemon, policy, link, internet, DNS, leftovers and
+watchdog.
+.TP
+\fBstate\fR
+One word: \fBarmed\fR or \fBkilled\fR.
+.TP
+\fBverify\fR
+Print \fBonline\fR or \fBoffline\fR. A captive portal counts as online.
+.SS When WARP cannot be repaired
+.TP
+\fBpolicy\fR
+Show the failure policy.
+.TP
+\fBpolicy open\fR
+The default. WARP is left off and the plain internet is restored.
+.TP
+\fBpolicy strict\fR
+Nothing leaves the Mac outside a tunnel, also after a restart. Allowed are DHCP, IPv6
+neighbour discovery, the servers that WARP connects to, and what you list in
+\fIstrict\-allow\fR. Plain DNS is allowed only to addresses in that list. \fBheal\fR and the
+watchdog then restart a hung daemon and keep trying, and after \fBdown\fR the Mac stays
+offline. ProtonVPN cannot connect.
+.TP
+\fBenforce\fR
+Apply the policy again, for example after a change to \fIstrict\-allow\fR.
+.SS Used by the service
+.TP
+\fBwatchdog\fR
+Run until stopped. Every 10 seconds, test the internet by address. After three
+failures in a row with the link up, run \fBheal\fR, then wait 1 to 10 minutes before
+acting again. It also reconnects when the Mac wakes, clears up after a daemon that
+died, and empties the DNS cache when lookups fail three times in a row. While WARP is
+down it only keeps the policy in force.
+.TP
+\fBpurge\fR
+Remove WARP\(cqs firewall rules and routes, and nothing else. This is for a daemon that
+has stopped: while WARP is connected, it cuts the tunnel.
+.TP
+\fBsleep\-pre\fR, \fBsleep\-post\fR, \fBsleepwatcher\fR
+Disconnect before sleep and reconnect after it, through \fBsleepwatcher\fR, if a copy that
+only root can change is installed. Not needed: the watchdog notices when the Mac wakes.
+.SH EXIT STATUS
+.TP
+0
+Done, or nothing to do. For \fBverify\fR: online. For \fBheal\fR, also when it took a hung
+WARP down and the internet works. For \fBdown\fR under the \fBstrict\fR policy: WARP is down
+and everything else is blocked.
+.TP
+1
+\fBdown\fR, or \fBheal\fR after taking WARP down: still offline. \fBup\fR: no working tunnel.
+\fBverify\fR: offline. \fBpolicy strict\fR, \fBenforce\fR: the block could not be verified.
+.TP
+2
+Unknown command, policy, or option of \fBdown\fR; nothing was changed. For \fBheal\fR:
+offline, but not because of WARP.
+.TP
+3
+\fBheal\fR: a captive portal is in the way. WARP is left off so that you can sign in.
+.TP
+4
+\fBheal\fR: WARP could not reconnect. It is left off and the plain internet works; under
+the \fBstrict\fR policy, everything stays blocked.
+.TP
+5
+Another \fBwarp\-killswitch\fR was still busy after 60 seconds.
+.SH FILES
+.TP
+\fI/Library/PrivilegedHelperTools/warp\-killswitch\fR
+The program. \fI/usr/local/bin/warp\-killswitch\fR is a link to it.
+.TP
+\fI/var/log/warp\-killswitch.log\fR
+What it did, and why.
+.TP
+\fI/var/db/warp\-killswitch/killed\fR
+Exists while WARP is down: the marker behind \fBstate\fR.
+.TP
+\fI/var/db/warp\-killswitch/policy\fR
+The failure policy.
+.TP
+\fI/var/db/warp\-killswitch/strict\-allow\fR
+Addresses that the \fBstrict\fR policy lets through, one address or network on each line,
+for example your local network. Run \fBenforce\fR after a change.
+.TP
+\fI/var/db/warp\-killswitch/dns_*.bak\fR
+The DNS servers of each network service, while WARP is down.
+.TP
+\fI/Library/LaunchDaemons/local.warp\-killswitch.watchdog.plist\fR
+The watchdog.
+.TP
+\fI/Library/LaunchDaemons/local.warp\-killswitch.policy.plist\fR
+Runs \fBenforce\fR when the Mac starts.
+.TP
+\fI/Library/LaunchDaemons/local.warp\-killswitch.do\-*.plist\fR
+Run \fBdown\fR, \fBup\fR and \fBheal\fR for callers from which macOS 27 hides the network state.
+.TP
+\fI/etc/sudoers.d/warp\-killswitch\fR
+The commands that the menu may run without a password. They name the program by its
+full path, so \fBsudo warp\-killswitch\fR in a terminal still asks for yours.
+.SH EXAMPLES
+WARP broke the internet, or a hotel\(cqs sign-in page does not appear:
+.PP
+.RS 4
+.EX
+sudo warp\-killswitch down
+.EE
+.RE
+.PP
+Bring it back later:
+.PP
+.RS 4
+.EX
+sudo warp\-killswitch up
+.EE
+.RE
+.PP
+See what the watchdog has been doing:
+.PP
+.RS 4
+.EX
+grep watchdog /var/log/warp\-killswitch.log | tail
+.EE
+.RE
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBsecurity\-toggle\fR(1), \fBnetcheck\fR(1), \fBcheckdns\fR(1), \fBpfctl\fR(8), \fBlaunchctl\fR(1), \fBnetworksetup\fR(8)

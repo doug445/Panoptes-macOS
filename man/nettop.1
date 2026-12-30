@@ -1,0 +1,60 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH NETTOP 1 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+nettop \- list who the firewall drops most, with vendor and host name
+.SH SYNOPSIS
+\fBnettop\fR
+.SH DESCRIPTION
+\fBnettop\fR counts the dropped connections in the \fBnetwatch\fR(1) log by source address
+and prints the sources, busiest first. The columns are:
+.IP \(bu 2
+the number of drops;
+.IP \(bu 2
+the address;
+.IP \(bu 2
+the MAC address, for devices on the local network;
+.IP \(bu 2
+the vendor of the device;
+.IP \(bu 2
+the host name, if it has one.
+.PP
+A dash means unknown. An unknown host name is left empty. It takes no options.
+.PP
+It scans the local network once with \fBarp\-scan\fR(1), if installed, through
+\fBsudo\fR(8). The vendor comes from that scan. Without it, MAC addresses come from the
+ARP table and there are no vendors.
+.SH EXIT STATUS
+1 if the log cannot be read, which usually means that \fBnetwatch\fR has never run.
+.SH FILES
+.TP
+\fI\(ti/.local/share/netwatch/events.log\fR
+The log that it counts.
+.TP
+\fI\(ti/.local/share/netwatch/arp.cache\fR
+The ARP table from \fBarp\-cache\-dump\fR(1), used when macOS 27 hides the real one.
+.SH EXAMPLES
+The ten busiest sources:
+.PP
+.RS 4
+.EX
+nettop | head
+.EE
+.RE
+.SH NOTES
+macOS has another \fBnettop\fR, which shows live traffic per process. This one hides it
+if \fI\(ti/.local/bin\fR comes first in your \fBPATH\fR. To use Apple\(cqs:
+.PP
+.RS 4
+.EX
+/usr/bin/nettop
+man \-M /usr/share/man nettop
+.EE
+.RE
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBnetwatch\fR(1), \fBprobesource\fR(1), \fBnetcheck\fR(1)

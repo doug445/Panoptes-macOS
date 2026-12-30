@@ -1,0 +1,54 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH ARP\-CACHE\-DUMP 1 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+arp\-cache\-dump \- save the ARP table for programs that macOS 27 hides it from
+.SH SYNOPSIS
+\fBarp\-cache\-dump\fR [\fIfile\fR]
+.SH DESCRIPTION
+On macOS 27, a program started from one that Apple did not sign, such as Homebrew\(cqs
+\fBbash\fR(1), sees an empty ARP table. \fBarp\-cache\-dump\fR writes the table to a file
+that the other Panoptes tools read instead. The default is
+\fI\(ti/.local/share/netwatch/arp.cache\fR.
+.PP
+The launch agent \fBcom.netwatch.arpcache\fR runs it every 15 seconds. You do not need
+to run it yourself, and from a terminal that Apple did not sign it could save an empty
+table. The installer adds it only to Macs that have the problem.
+.PP
+\fBnetwatch\fR(1), \fBnettop\fR(1), \fBnetcheck\fR(1) and \fBprobesource\fR(1) look at the real
+table first, and refuse a copy that is more than two minutes old.
+.SS Removing itself
+After an update of macOS or Homebrew, and once a day, it checks whether the problem is
+still there. When three checks in a row, ten minutes apart, find that it is gone, it
+removes the agent, the program and this page, and sends a notification.
+.SH EXIT STATUS
+0 if the table was saved, 1 if not. The old copy then stays.
+.SH FILES
+.TP
+\fI\(ti/.local/share/netwatch/arp.cache\fR
+The copy of the table.
+.TP
+\fI\(ti/.local/share/netwatch/selfcheck.log\fR
+The checks, and why it removed itself.
+.TP
+\fI\(ti/.local/share/netwatch/kit/\fR
+The programs that check for the problem and remove the agent. Without them it stays
+for good.
+.TP
+\fI\(ti/Library/LaunchAgents/com.netwatch.arpcache.plist\fR
+The launch agent. It must start \fI/bin/sh\fR, never Homebrew\(cqs shell.
+.SH EXAMPLES
+See whether the agent works, from a copy of the Panoptes\-macOS repository:
+.PP
+.RS 4
+.EX
+components/macos27\-netfix/verify.sh
+.EE
+.RE
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBnetwatch\fR(1), \fBnetcheck\fR(1), \fBarp\fR(8), \fBlaunchctl\fR(1)

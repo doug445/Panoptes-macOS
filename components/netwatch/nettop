@@ -83,7 +83,7 @@ grep DROP "$LOG" | awk -F'src=' 'NF>1{print $2}' | awk '{print $1}' | sort | uni
         mac=$(arp_mac_for_ip "$ip")
     fi
 
-    host=$(dscacheutil -q host -a name "$ip" 2>/dev/null | awk '/^name:/{print $2; exit}')
+    host=$(dscacheutil -q host -a ip_address "$ip" 2>/dev/null | awk '/^name:/{print $2; exit}')
     [ -z "$host" ] && host=$(host "$ip" 2>/dev/null | awk '/pointer/{print $NF}' | sed 's/\.$//' | head -1)
 
     printf "%7s %-15s %-18s %-30s %s\n" "$count" "$ip" "${mac:--}" "${vendor:--}" "${host:-}"

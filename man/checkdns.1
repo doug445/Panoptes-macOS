@@ -1,0 +1,57 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH CHECKDNS 1 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+checkdns \- DNS, encryption and VPN status in one readout
+.SH SYNOPSIS
+\fBcheckdns\fR
+.SH DESCRIPTION
+\fBcheckdns\fR answers one question: is my DNS doing what I set it up to do?
+It is read-only, needs no root and takes no options. It takes a few seconds,
+because it listens on the network for part of that time.
+.PP
+It is a \fBzsh\fR(1) function, not a program. It works in a terminal that has read
+\fI\(ti/.zshrc\fR, and not in \fBsh\fR scripts or with \fBsudo\fR(8).
+.PP
+It prints:
+.IP \(bu 2
+mDNSResponder, which does all lookups on macOS: running, and able to resolve this
+Mac\(cqs own \fI.local\fR name;
+.IP \(bu 2
+the DNS servers in use, and any overrides in \fI/etc/resolver\fR;
+.IP \(bu 2
+DNSSEC: whether the resolver rejects a forged answer;
+.IP \(bu 2
+DNS over TLS and DNS over HTTPS: signs of a profile, a resolver or a daemon that
+uses them;
+.IP \(bu 2
+Encrypted Client Hello: whether DNS returns the keys, and whether \fBcurl\fR(1)
+completes a handshake with \fB\-\-ech hard\fR, which never falls back to sending the
+name in the clear;
+.IP \(bu 2
+VPN: active tunnels, the default route, and public DNS servers that stay visible
+while everything else goes through the tunnel (a possible leak). WARP in the mode that
+Panoptes sets does not touch DNS, so that check is skipped;
+.IP \(bu 2
+three test lookups.
+.PP
+\(lqNo ECH-capable curl found\(rq is normal: the curl that comes with macOS cannot do it.
+It says nothing about your browser.
+.PP
+The DoT and DoH lines find profiles by name and can miss one. \fBnetcheck\fR(1) reads the
+installed profile itself.
+.SH FILES
+.TP
+\fI\(ti/.config/panoptes/checkdns.zsh\fR
+The function. The installer adds a block to \fI\(ti/.zshrc\fR that reads it, unless
+\fI.zshrc\fR already has a \fBcheckdns\fR of its own.
+.TP
+\fI\(ti/.config/panoptes/dns.conf\fR
+Your own settings: \fBDOH_URL\fR is the server used for the ECH test.
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBnetcheck\fR(1), \fBnetwork\-aliases\fR(1), \fBwarp\-killswitch\fR(8), \fBscutil\fR(8), \fBdig\fR(1)

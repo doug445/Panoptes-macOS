@@ -46,6 +46,8 @@
 #   shell        checkdns + network aliases/functions for zsh
 #   profiles     AdGuard DoH + Chromium DoH policy profiles (need your approval)
 #   firefox      DoH/ECH/HTTPS-only/TLS user.js for every Firefox profile
+#
+# Each component that installs a command installs its man page too, in ~/.local/share/man.
 set -u
 export LC_ALL=C
 
@@ -122,6 +124,7 @@ APPS="Cloudflare WARP|xbar|ProtonVPN"
 
 SHELL_DIR="$HOME/.config/panoptes"
 BIN="$HOME/.local/bin"
+MAN="$HOME/.local/share/man"   # man(1) looks here because ~/.local/bin is on PATH
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 # red/grn/ylw/hdr/die/have come from lib/common.sh
@@ -145,8 +148,10 @@ ext_pane() {
 ONLY=""; SKIP=""; NO_DEPS=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --only)    ONLY=$(echo "${2:-}" | tr ',' ' '); shift ;;
-        --skip)    SKIP=$(echo "${2:-}" | tr ',' ' '); shift ;;
+        --only)    [ -n "${2:-}" ] || die "--only needs a list of components (see --list)"
+                   ONLY=$(echo "$2" | tr ',' ' '); shift ;;
+        --skip)    [ -n "${2:-}" ] || die "--skip needs a list of components (see --list)"
+                   SKIP=$(echo "$2" | tr ',' ' '); shift ;;
         --no-deps) NO_DEPS=1 ;;
         --list)    echo "$ALL" | tr ' ' '\n'; exit 0 ;;
         -h|--help) sed -n '2,/^set -u/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
@@ -219,6 +224,9 @@ put() {
     fi
     cp "$src" "$dest" && chmod "$mode" "$dest"
 }
+
+# The man page(s) of the tools a component has just installed.
+put_man() { man_put "$HERE/man" "$MAN" "$@" && grn "  man pages: $*" || fail "man pages: $*"; }
 
 # Bash-4 scripts are shipped with an Apple-silicon shebang; point it at this
 # machine's bash >= 4 (Homebrew's or MacPorts'). Unchanged on Apple Silicon.
@@ -458,12 +466,14 @@ if want netwatch; then
     launchctl bootout "gui/$(id -u)/com.netwatch" 2>/dev/null
     launchctl bootstrap "gui/$(id -u)" "$PL" && grn "  com.netwatch loaded" || fail "launchctl bootstrap com.netwatch"
     grn "  $BIN/netwatch, $BIN/nettop"
+    put_man netwatch nettop
 fi
 
 # ---- netcheck ---------------------------------------------------------------
 if want netcheck; then
     hdr "netcheck"
     put_bash4 "$C/netcheck/netcheck" "$BIN/netcheck" && grn "  $BIN/netcheck"
+    put_man netcheck
 fi
 
 # ---- probesource ------------------------------------------------------------
@@ -477,6 +487,7 @@ if want shell; then
     hdr "zsh: checkdns + network aliases"
     put "$C/checkdns/checkdns.zsh"        "$SHELL_DIR/checkdns.zsh" 644
     put "$C/checkdns/network-aliases.zsh" "$SHELL_DIR/network-aliases.zsh" 644
+    put_man checkdns network-aliases
     MARK="# >>> Panoptes-macOS >>>"
     if grep -qF "$MARK" "$HOME/.zshrc" 2>/dev/null; then
         grn "  ~/.zshrc already sources the suite"
@@ -627,4 +638,5 @@ mkdir -p "$(dirname "$LAYOUT_STATE")" && printf '%s\n' "$LAYOUT" > "$LAYOUT_STAT
 grn "Panoptes-macOS installed ($TIER mode, $PKG_MGR)."
 [ "$TIER" = degraded ] && ylw "  Degraded mode: run netcheck — its PLATFORM INTEGRITY section shows what this Mac lacks."
 echo "  Menu bar: xbar › Security Toggle     CLI: netcheck · checkdns · nettop · probesource"
+echo "  Every command has a man page, for example:  man netcheck"
 echo "  Objective-See: LuLu (outbound alerts) · BlockBlock (persistence alerts) · KnockKnock (scan on demand)"

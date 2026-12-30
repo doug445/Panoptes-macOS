@@ -1,0 +1,86 @@
+.\" Panoptes-macOS - https://github.com/doug445/Panoptes-macOS
+.\" Copyright (c) 2026 William MacKinnon <spilled-bowline0j@icloud.com>
+.\" SPDX-License-Identifier: MIT
+.TH PROBESOURCE 1 2026-12-30 "Panoptes-macOS" "Panoptes-macOS Manual"
+.SH NAME
+probesource \- investigate an address: who is it and what is it doing
+.SH SYNOPSIS
+\fBprobesource\fR
+.SH DESCRIPTION
+\fBprobesource\fR investigates one IPv4 or IPv6 address, for example one that your
+firewall keeps dropping. It works through menus and needs \fBdialog\fR(1). It takes no
+options, and ignores an address on the command line.
+.PP
+Pick the address from the top sources in the \fBnetwatch\fR(1) log, the firewall\(cqs drops
+of the last hour or the open connections, or type it.
+.PP
+Run it as your normal user. It asks for your \fBsudo\fR(8) password at the start,
+because many tools it uses need root. \fBsudo\fR forgets the password after some
+minutes, so a test that starts after a long scan can fail; the log says so. A tool that
+is not installed is skipped. On the first run it offers to install what is missing,
+and the main menu can do so later.
+.PP
+For an IPv6 address use the passive tests, ping and traceroute. The nmap scans and
+most other active tests work with IPv4 only.
+.SS Methods
+.TP
+\fBSingle pick\fR
+Choose the tests yourself.
+.TP
+\fBAll passive\fR
+Send no scans to the target: whois, reverse DNS, location, your own logs, the
+neighbour table, open connections and the process behind each, the \fBpf\fR firewall\(cqs
+states, tables and rules, Bonjour, short packet captures and p0f.
+.TP
+\fBAll active mild\fR
+Also ping, trace the route, and run light scans: nmap\(cqs common ports, SMB, SNMP,
+IKE and TLS.
+.TP
+\fBFull single pass\fR
+Also aggressive scans: every port, operating system, UDP, vulnerability scripts,
+masscan and packet floods. This can take half an hour or more.
+.TP
+\fBRelentless\fR
+One to six rounds, each heavier than the last. The default is four.
+.PP
+The scan runs in the background and keeps the Mac awake; a notification says when it
+is done. You can leave its screen, start another, and come back from the main menu.
+Stopping a scan cancels the tests that are left; the one that is running goes on until
+it ends.
+.PP
+The main menu also shows old logs, sums up what is known about an address, and
+updates the vendor list.
+.SH EXIT STATUS
+1 if \fBsudo\fR was refused, or if there is no \fBbash\fR(1) version 4 or later.
+.SH ENVIRONMENT
+.TP
+\fBPANOPTES_PKG\fR
+\fBmacports\fR or \fBhomebrew\fR: where to install missing tools from, on an Intel Mac.
+Ignored on Apple silicon, which always uses Homebrew.
+.SH FILES
+.TP
+\fI\(ti/.local/share/probesource/\fR\fIaddress\fR\fI\-\fR\fItime\fR\fI.log\fR
+One investigation.
+.TP
+\fI\(ti/.local/share/probesource/master.log\fR
+All of them.
+.TP
+\fI\(ti/.local/share/probesource/oui\-fresh.txt\fR
+The vendor list, once updated from the menu.
+.TP
+\fI\(ti/.local/share/probesource/dep\-install.log\fR
+What happened when it last installed tools.
+.TP
+\fI\(ti/.local/share/probesource/.startup\-deps\-checked\fR
+Delete it to be offered the missing tools at the next start again.
+.SH CAUTION
+The active methods send traffic to the target, and the aggressive ones can
+disturb it. Use them only on systems that you own or have permission to test. In
+many places, scanning others is against the law or your provider\(cqs terms. The
+target can also see that you are looking.
+.SH AUTHOR
+William MacKinnon <spilled\-bowline0j@icloud.com>
+.SH REPORTING BUGS
+https://github.com/doug445/Panoptes\-macOS/issues
+.SH SEE ALSO
+\fBnetwatch\fR(1), \fBnettop\fR(1), \fBnetcheck\fR(1), \fBnmap\fR(1), \fBtcpdump\fR(1), \fBwhois\fR(1), \fBpfctl\fR(8)

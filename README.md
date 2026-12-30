@@ -159,6 +159,8 @@ netcheck              # firewall, listening ports, WARP exit check, DNS, ARP tab
 sudo warp-killswitch status   # the WARP stack: daemon, tunnel, link, egress, artifacts, watchdog
 ```
 
+Every command has a man page: `man netcheck`, `man warp-killswitch`, `man checkdns`.
+
 The menu-bar icon is **xbar › Security Toggle**. Two things need you: macOS
 will not install configuration profiles silently, so approve the two DoH
 profiles in *System Settings › General › Device Management*; and the ProtonVPN
@@ -263,7 +265,7 @@ ProtonVPN connection (the app was quit, or it dropped) shows as ⏸️ with a
 | **`netcheck`** | One-shot security report in **three states** — ● verified, ● not in place, ○ **not verified** (a check that could not run is never shown as a pass) — plus ● weakened. Firewall state; **platform integrity**: supported macOS *generation* and, separately, **patch level** (the running build compared with the newest public release of that major in Apple's update catalog, `gdmf.apple.com`), SIP, sealed system volume, AMFI, **Startup Security** — Full / Reduced / Permissive on Apple silicon (`bputil -d`, pinned to the booted volume group), Full / Medium / No on T2 — Gatekeeper, FileVault **encryption** and, separately, whether a **recovery key** exists, OpenCore Legacy Patcher detection; listening TCP/UDP ports (localhost-only vs exposed), WARP status and an **exit check** (`warp=on` at the edge), split-tunnel exclusions, live resolvers and the Wi-Fi DNS override; the **encrypted-DNS profile** checked claim by claim (protocol and server read from the installed profile, whether it is the suite's resolver, whether macOS loaded it — and an explicit *not verified* for which resolver actually answers, which macOS does not expose); ARP table with the gateway marked, recent drops, top drop sources with vendor and rDNS, **MAC randomisation** state, every interface's addresses, public IPv4/IPv6. |
 | **`probesource`** | **The centrepiece.** Investigate any address — a firewall drop, a probe, a live connection. Pick it from the netwatch log, the unified-log firewall history, the live `lsof` table, or type one in. Passive tactics never send a packet to the target (whois, rDNS, GeoIP/ASN, drop and netwatch history, ARP/NDP + OUI vendor, live sockets, `pf` state and table membership, a short capture, a `p0f` fingerprint listener, plus macOS-only `scutil` reachability, Bonjour, process-attributed `pktap` capture, `pflog`, pf rules, per-process `nettop`). Active and aggressive tactics escalate through ping, traceroute, nmap, SMB/SNMP/IKE/SSL enumeration, masscan and nping across six relentless rounds. [Details](components/probesource/README.md) |
 | **`netfix`** | The **macOS 27 ARP blank** workaround: `detect.sh` measures whether a Homebrew- or MacPorts-rooted process sees an empty ARP table on this machine; if so, an Apple-rooted (`/bin/sh`) LaunchAgent publishes the table every 15 s and every tool reads it through `arp_table()` — direct read first, cache only when the direct read is empty and the cache is under 120 s old. A stale cache would hide exactly the spoofing netwatch exists to catch, so staleness is refused and reported. The agent **retires itself** once a macOS or Homebrew update makes the ARP table readable again (three confirmed verdicts, ten minutes apart). [Details](components/macos27-netfix/README.md) |
-| **`shell`** | `checkdns` and a set of network aliases and functions for zsh (`myip`, `localip`, `ports`, `scan*`, `routes`, `netinfo`, `port_check`, `resolve`, …). |
+| **`shell`** | `checkdns` and a set of network aliases and functions for zsh (`myip`, `localip`, `ports`, `scan*`, `route`, `netinfo`, `port_check`, `resolve`, …). |
 
 ---
 
@@ -520,6 +522,7 @@ resolver, not software. Only WARP and ProtonVPN run local daemons.
 | `~/Library/Application Support/xbar/plugins/security-toggle.5s.sh` (+ reference copy in `~/Documents/SwiftBar/`) | killswitch, from `components/menubar/` |
 | `~/Library/LaunchAgents/com.netwatch.plist`, `com.netwatch.arpcache.plist` | netwatch, netfix |
 | `~/.local/bin/{netwatch,nettop,netcheck,probesource,arp-cache-dump}` | netwatch, netcheck, probesource, netfix |
+| `~/.local/share/man/man{1,8}/` — a man page for every command, installed and removed with it. `man myip`, `man port_check` and the other zsh shortcuts lead to `network-aliases(1)` | killswitch, netwatch, netcheck, probesource, shell, netfix |
 | `~/.config/panoptes/*.zsh` + a marked block in `~/.zshrc` | shell |
 | `/Applications/{LuLu,KnockKnock}.app`, `/Library/Objective-See/BlockBlock/` + its daemon `com.objective-see.blockblock`, LuLu's network extension | objective-see |
 | `~/.config/panoptes/AdGuard-DoH.mobileconfig`, `chrome-doh-policy.mobileconfig` (rendered from the templates with your login name and DoH target) | profiles |
@@ -727,7 +730,13 @@ shellcheck -S warning install.sh uninstall.sh lib/*.sh components/*/*.sh compone
   components/netwatch/netwatch components/netwatch/nettop components/netcheck/netcheck \
   components/probesource/probesource components/menubar/security-toggle.5s.sh
 zsh -n components/checkdns/*.zsh
+bash tests/man-test.sh      # a page for every command, naming everything the command accepts
+bash tests/tools-test.sh    # bugs that must not come back
 ```
+
+The two tests need macOS and a bash ≥ 4 from Homebrew or MacPorts. They work in a
+temporary home with `sudo` stubbed, so they change nothing. A new command needs a page in
+`man/`, named after it: section 1, or 8 if it administers the system.
 
 Found a security issue? Please do not open a public issue — email
 spilled-bowline0j@icloud.com.
