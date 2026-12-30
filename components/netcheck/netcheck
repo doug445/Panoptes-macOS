@@ -4,6 +4,8 @@
 # SPDX-License-Identifier: MIT
 # netcheck (macOS) — one-shot network security status report
 set -euo pipefail
+# A report that ends early must say so: without this, set -e stops it without a word.
+trap 'echo "netcheck: stopped at line $LINENO, the report is incomplete: $BASH_COMMAND" >&2' ERR
 
 # --- macOS 27 ARP-table workaround ------------------------------------------
 # A process forked by a non-Apple-signed binary (Homebrew bash) gets an EMPTY
@@ -75,15 +77,15 @@ ALF="/usr/libexec/ApplicationFirewall/socketfilterfw"
 # Firewall
 section "APPLICATION FIREWALL"
 if [[ -x "$ALF" ]]; then
-    gs=$("$ALF" --getglobalstate 2>/dev/null | tail -1)
-    sm=$("$ALF" --getstealthmode 2>/dev/null | tail -1)
-    bl=$("$ALF" --getblockall 2>/dev/null | tail -1)
+    gs=$("$ALF" --getglobalstate 2>/dev/null | tail -1 || true)
+    sm=$("$ALF" --getstealthmode 2>/dev/null | tail -1 || true)
+    bl=$("$ALF" --getblockall 2>/dev/null | tail -1 || true)
 
     for v in "$gs" "$sm" "$bl"; do
         if [[ "$v" == *"enabled"* ]] || [[ "$v" == *"ON"* ]] || [[ "$v" == *" on"* ]] || [[ "$v" == *"blocking all"* ]]; then
             echo -e "  ${GREEN}●${NC} $v"
         else
-            echo -e "  ${RED}●${NC} $v"
+            echo -e "  ${RED}●${NC} ${v:-no answer from socketfilterfw}"
         fi
     done
 else
@@ -311,7 +313,7 @@ fi
 
 # DNS
 section "DNS"
-wifi_iface=$(networksetup -listallhardwareports 2>/dev/null | awk '/Hardware Port: Wi-Fi/{getline;print $2;exit}')
+wifi_iface=$(networksetup -listallhardwareports 2>/dev/null | awk '/Hardware Port: Wi-Fi/{getline;print $2;exit}' || true)
 # Interface for LAN scans: the one carrying the default route (Ethernet-only Macs, or Wi-Fi
 # that is not en0 — 2012-2017 iMacs/minis), falling back to the Wi-Fi interface.
 lan_iface=$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}' || true)
@@ -463,13 +465,13 @@ done
 
 drop_ips=""
 if [[ -n "$drop_lines" ]]; then
-    drop_ips=$(echo "$drop_lines" | grep -oE 'from [0-9.]+:' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort | uniq -c | sort -rn | head -10)
+    drop_ips=$(echo "$drop_lines" | grep -oE 'from [0-9.]+:' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort | uniq -c | sort -rn | head -10 || true)
 fi
 
 if [[ -z "$drop_ips" ]]; then
     NW_LOG="${HOME}/.local/share/netwatch/events.log"
     if [[ -r "$NW_LOG" ]] && grep -q DROP "$NW_LOG" 2>/dev/null; then
-        drop_ips=$(grep DROP "$NW_LOG" | awk -F'src=' 'NF>1{print $2}' | awk '{print $1}' | sort | uniq -c | sort -rn | head -10)
+        drop_ips=$(grep DROP "$NW_LOG" | awk -F'src=' 'NF>1{print $2}' | awk '{print $1}' | sort | uniq -c | sort -rn | head -10 || true)
         echo -e "  ${YELLOW}(from netwatch events.log — unified log had no drops)${NC}"
     fi
 fi
@@ -522,8 +524,8 @@ fi
 # Wi-Fi MAC randomization
 section "WI-FI PRIVACY (MAC randomization)"
 if [[ -n "$wifi_iface" ]]; then
-    current_mac=$(ifconfig "$wifi_iface" 2>/dev/null | awk '/ether/{print $2; exit}')
-    hw_mac=$(networksetup -listallhardwareports 2>/dev/null | awk '/Hardware Port: Wi-Fi/{getline;getline;print $3;exit}')
+    current_mac=$(ifconfig "$wifi_iface" 2>/dev/null | awk '/ether/{print $2; exit}' || true)
+    hw_mac=$(networksetup -listallhardwareports 2>/dev/null | awk '/Hardware Port: Wi-Fi/{getline;getline;print $3;exit}' || true)
     echo -e "  Current Wi-Fi MAC: ${BOLD}${current_mac}${NC} (${wifi_iface})"
     [[ -n "$hw_mac" ]] && echo -e "  Hardware MAC:      ${BOLD}${hw_mac}${NC}"
 
@@ -554,10 +556,10 @@ fi
 section "IP ADDRESSES"
 echo -e "  ${BOLD}Interface        State  Address${NC}"
 ifconfig -lu 2>/dev/null | tr ' ' '\n' | while read -r iface; do
-    addr=$(ifconfig "$iface" 2>/dev/null | awk '/inet / && !/127.0.0.1/{print $2}')
-    addr6=$(ifconfig "$iface" 2>/dev/null | awk '/inet6/ && !/fe80/{print $2}' | head -1)
+    addr=$(ifconfig "$iface" 2>/dev/null | awk '/inet / && !/127.0.0.1/{print $2}' || true)
+    addr6=$(ifconfig "$iface" 2>/dev/null | awk '/inet6/ && !/fe80/{print $2}' | head -1 || true)
     [[ -z "$addr" && -z "$addr6" ]] && continue
-    flags=$(ifconfig "$iface" 2>/dev/null | head -1)
+    flags=$(ifconfig "$iface" 2>/dev/null | head -1 || true)
     if [[ "$flags" == *"UP"*"RUNNING"* ]]; then
         state="UP"; scolor="$GREEN"
     elif [[ "$flags" == *"UP"* ]]; then

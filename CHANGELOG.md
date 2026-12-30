@@ -22,7 +22,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 - **`install.sh --only` without a list installed everything.** `--only` and `--skip` now
   require one.
 - **`netcheck` stopped at the DNS section when DNS was down**, without a word and without the
-  rest of the report. It also stopped if the Wi-Fi service had been renamed.
+  rest of the report. Other checks could end it the same way, for example when every recent
+  drop came from an IPv6 address. If it ever stops early now, it says where.
 - **`netcheck` said that netwatch was running when only the ARP-cache agent was.**
 - **`nettop` never showed a host name**, only the address again.
 - `probesource`: the per-process test ran the suite's own `nettop` instead of Apple's, and

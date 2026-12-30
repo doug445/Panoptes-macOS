@@ -42,7 +42,7 @@ run "$B4" components/netwatch/nettop 2>/dev/null | grep -q 'probe\.example$' || 
 # ARP-cache agent alone counted as a running netwatch
 stub dig 'exit 9'
 stub launchctl 'case "$*" in list) echo "- 0 com.netwatch.arpcache" ;; *) exit 113 ;; esac'
-run "$B4" components/netcheck/netcheck >"$tmp/out" 2>/dev/null || bad "netcheck fails when DNS is down"
+run "$B4" components/netcheck/netcheck >"$tmp/out" 2>"$tmp/err" || bad "netcheck fails when DNS is down: $(cat "$tmp/err")"
 grep -q 'Public IP' "$tmp/out" || bad "netcheck stops before the end when DNS is down"
 grep -A1 'NETWATCH MONITOR' "$tmp/out" | grep -q 'Not running' || bad "netcheck takes com.netwatch.arpcache for netwatch"
 
