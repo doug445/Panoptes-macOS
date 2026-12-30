@@ -3,7 +3,7 @@
 All notable changes to Panoptes-macOS (macOS-SecureNetwork-Suite until 4.1) are recorded here.
 This project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.4.0] — 2026-12-30 — man pages for every command
 
 ### Added
 - **Man pages for every command**, in `man/`: `netcheck`, `netwatch`, `nettop`,
